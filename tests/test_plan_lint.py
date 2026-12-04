@@ -1,15 +1,37 @@
 from __future__ import annotations
 
+import re
 import unittest
 
 from syntec_lad.edition import AXIS_GENERATION
 from syntec_lad.plan_lint import lint_change, lint_plan, render_plan_lint
 
 
+def _collect_io(node, found: set[str]) -> None:
+    if isinstance(node, dict):
+        for key in ("contact", "operand", "timer", "src", "dst"):
+            value = node.get(key)
+            if isinstance(value, str):
+                found.add(value)
+        for value in node.values():
+            _collect_io(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_io(value, found)
+
+
 def _plan(networks: list[dict]) -> dict:
+    used: set[str] = set()
+    _collect_io(networks, used)
+    resources = [
+        {"addr": address, "source": "user"}
+        for address in sorted(used)
+        if re.fullmatch(r"@?(?:I|O|C|S)\d{1,4}(?:\.\d{1,2})?", address.upper())
+    ]
     return {
         "schema": "syntec-lad-plan/v1",
         "programs": [{"name": "MAIN", "networks": networks}],
+        "resources": resources,
     }
 
 
@@ -246,19 +268,19 @@ class PlanLintTests(unittest.TestCase):
 
 
 class ResourcePlanTests(unittest.TestCase):
-    def test_plan_without_resources_keeps_legacy_behaviour(self) -> None:
-        result = lint_plan(
-            _plan(
-                [
-                    {
-                        "condition": {"contact": "I000"},
-                        "actions": [_out("O001")],
-                    }
-                ]
-            )
+    def test_plan_without_resources_warns(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "condition": {"contact": "I000"},
+                    "actions": [_out("O001")],
+                }
+            ]
         )
+        plan.pop("resources", None)
+        result = lint_plan(plan)
         self.assertTrue(result["ok"])
-        self.assertNotIn("resource_missing", _rules(result))
+        self.assertIn("resources_missing", _rules(result))
 
     def test_suggested_source_blocks_build(self) -> None:
         plan = _plan(
@@ -430,6 +452,10 @@ class ProgramTitleTests(unittest.TestCase):
             "programs": [
                 {"name": "MAIN", "networks": []},
                 program,
+            ],
+            "resources": [
+                {"addr": "I000", "source": "user"},
+                {"addr": "O001", "source": "user"},
             ],
         }
 

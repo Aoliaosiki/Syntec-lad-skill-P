@@ -418,9 +418,47 @@ def _cmd_zhconv(args: argparse.Namespace) -> int:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
-    plan = _json_load(Path(args.plan))
+    from .plan_lint import (
+        BUILD_BLOCKING_RULES,
+        lint_plan,
+        normalize_plan,
+        render_plan_lint,
+    )
+
+    plan_path = Path(args.plan)
+    plan = _json_load(plan_path)
     if args.encoding:
         plan["encoding"] = args.encoding
+
+    merges: list[dict[str, object]] = []
+    if not args.no_normalize:
+        plan, merges = normalize_plan(plan)
+        if merges:
+            print(f"normalized: merged {len(merges)} adjacent network(s)")
+            for item in merges:
+                print(
+                    f"  {item['program']} {item['from']} -> {item['into']} "
+                    f"({item['actions']} actions)"
+                )
+
+    check = lint_plan(plan, source_path=plan_path.resolve())
+    blocking = [
+        issue
+        for issue in check["issues"]
+        if issue["severity"] == "error"
+        or (args.strict and issue["severity"] == "warning")
+        or issue["rule"] in BUILD_BLOCKING_RULES
+    ]
+    if blocking and not args.allow_unverified:
+        sys.stderr.write("refusing to build: the plan failed the ladder gate\n")
+        sys.stderr.write(render_plan_lint(check, limit=None))
+        sys.stderr.write(
+            "fix the entries, or re-run with --allow-unverified to override\n"
+        )
+        return 1
+    if check["summary"]["warning"] and not blocking:
+        sys.stderr.write(render_plan_lint(check, limit=None))
+
     document = compile_plan(plan)
     issues = inspect_document(document)["integrity"]["issues"]
     if issues:
@@ -462,7 +500,10 @@ def _cmd_patch(args: argparse.Namespace) -> int:
     source_path = Path(args.lad).resolve()
     change = _json_load(Path(args.change))
     check = lint_change(change, source_path=Path(args.change).resolve())
-    if not check["ok"] and not args.allow_unverified:
+    failed = not check["ok"] or (
+        args.strict and check["summary"].get("warning", 0) > 0
+    )
+    if failed and not args.allow_unverified:
         sys.stderr.write(
             "refusing to patch: the change document failed the resource gate\n"
         )
@@ -892,6 +933,21 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--encoding", help="new-file comment encoding (default: plan or gb2312)")
     build.add_argument("--in-place", action="store_true", help="atomically replace output and create a .bak")
     build.add_argument("--no-native", action="store_true", help="skip the LadDLL syntax check")
+    build.add_argument(
+        "--no-normalize",
+        action="store_true",
+        help="do not merge adjacent networks with equivalent conditions",
+    )
+    build.add_argument(
+        "--strict",
+        action="store_true",
+        help="treat every lint warning as blocking",
+    )
+    build.add_argument(
+        "--allow-unverified",
+        action="store_true",
+        help="build even when the naming or resource gate fails",
+    )
     build.add_argument("--open", action="store_true", help="open the result in MLCEdit after validation")
     build.add_argument("--editor", help="path to MLCEdit.exe")
     _add_native_options(build)
@@ -903,6 +959,11 @@ def build_parser() -> argparse.ArgumentParser:
     patch.add_argument("output", nargs="?", help="output path; omit only with --in-place")
     patch.add_argument("--in-place", action="store_true", help="atomically replace the source and create a .bak")
     patch.add_argument("--no-native", action="store_true", help="skip the LadDLL syntax check")
+    patch.add_argument(
+        "--strict",
+        action="store_true",
+        help="treat every lint warning as blocking",
+    )
     patch.add_argument(
         "--allow-unverified",
         action="store_true",

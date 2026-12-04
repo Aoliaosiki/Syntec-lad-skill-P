@@ -19,24 +19,35 @@ from syntec_lad.opcodes import (
 
 
 SAMPLE_ENV = os.environ.get("SYNTEC_SAMPLE_LAD") or os.environ.get("SYNTEC_LAD_SAMPLE")
-SAMPLE = Path(SAMPLE_ENV) if SAMPLE_ENV else None
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "big5_sample.lad"
+
+
+def _sample() -> Path:
+    if SAMPLE_ENV:
+        candidate = Path(SAMPLE_ENV)
+        if candidate.is_file():
+            return candidate
+    return FIXTURE
 
 
 class CodecTests(unittest.TestCase):
     def test_real_file_round_trip(self) -> None:
-        if SAMPLE is None or not SAMPLE.is_file():
-            self.skipTest("real cnc.lad sample is unavailable")
-        assert SAMPLE is not None
-        data = SAMPLE.read_bytes()
-        document = LadDocument.load(SAMPLE)
+        path = _sample()
+        strict = path.resolve() != FIXTURE.resolve()
+        data = path.read_bytes()
+        document = LadDocument.load(path)
         self.assertEqual(document.to_bytes(), data)
-        self.assertEqual(len(document.records), 532)
         self.assertEqual(document.encoding, "big5")
-        self.assertEqual(document.version, 2)
+        self.assertGreater(len(document.records), 0)
         report = inspect_document(document)
-        self.assertEqual(len(report["comments"]), 110)
+        self.assertGreater(len(report["comments"]), 0)
         self.assertEqual(report["integrity"]["issues"], [])
-        self.assertEqual(len(report["network_candidates"]), 220)
+        self.assertGreater(len(report["network_candidates"]), 0)
+        if strict:
+            self.assertEqual(len(document.records), 532)
+            self.assertEqual(document.version, 2)
+            self.assertEqual(len(report["comments"]), 110)
+            self.assertEqual(len(report["network_candidates"]), 220)
 
     def test_comment_round_trip_gb2312(self) -> None:
         records = encode_comment("主程序启动", 1, "gb2312")

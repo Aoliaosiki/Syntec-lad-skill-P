@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.10p - 2026-12-04
+
+### Fixed
+
+- `build` 现在默认先跑 `plan-lint` 门禁：`error` 一律拒绝生成；
+  `program_title_missing`、`program_title_too_long`、`program_title_sentence`、
+  `resources_missing` 也拒绝生成。确需绕过时加 `--allow-unverified`；
+  `--strict` 把全部 warning 也当阻断。
+- `build` 默认自动合并相邻且条件等价的 network，并打印
+  `normalized: merged N adjacent network(s)`；`--no-normalize` 关闭。
+  合并会保留后一个 network 的 comment，流程动作和超宽条件不合并。
+- 完全省略 `plan.resources` 时新增 `resources_missing` 聚合警告；
+  `syntec-lad-change/v1` 保持原有的宽松行为，不新增此警告。
+- `lookup` 不再输出 public/alpha 版本块的原始注释 marker，`换刀` 关键词
+  路由优先指向换刀评审文档，并支持 `references/` 根目录下的知识文件。
+- 修复 `references/panming/upstream-SKILL.md` 的 12 个失效相对链接。
+
+### Tests
+
+- 新增 `tests/fixtures/big5_sample.lad`（Big5，27 条记录，含跨 13 条记录的
+  长注释）。真实样本测试在缺 `SYNTEC_LAD_SAMPLE` 时回落到该 fixture；
+  默认跳过从 13 项降到 1 项，`patch` / `legacy` / `codec` / `lint` 在无
+  真实样本时仍有覆盖。
+- `examples/demo.plan.json` 与 `examples/mvp.plan.json` 补上 `resources`，
+  示例本身通过新的资源门禁。
+
 
 ## 0.3.9p - 2026-11-26
 

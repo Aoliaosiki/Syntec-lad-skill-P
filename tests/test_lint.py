@@ -10,6 +10,19 @@ from syntec_lad.errors import LadError
 from syntec_lad.lint import lint_document, render_lint
 from syntec_lad.model import LadDocument
 
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "big5_sample.lad"
+
+
+def _sample() -> Path:
+    sample_env = os.environ.get("SYNTEC_SAMPLE_LAD") or os.environ.get(
+        "SYNTEC_LAD_SAMPLE"
+    )
+    if sample_env:
+        candidate = Path(sample_env)
+        if candidate.is_file():
+            return candidate
+    return FIXTURE
+
 
 def _plan(networks: list[dict], *, encoding: str = "gb2312") -> dict:
     return {
@@ -193,15 +206,8 @@ class LintTests(unittest.TestCase):
         self.assertNotIn("io_reused", _rules(loose))
 
     def test_real_sample_lints_without_crashing(self) -> None:
-        sample_env = os.environ.get("SYNTEC_SAMPLE_LAD") or os.environ.get(
-            "SYNTEC_LAD_SAMPLE"
-        )
-        sample = Path(sample_env) if sample_env else None
-        if sample is None or not sample.is_file():
-            self.skipTest("real cnc.lad sample is unavailable")
-        assert sample is not None
-        result = lint_document(LadDocument.load(sample))
-        self.assertGreater(result["source"]["networks"], 100)
+        result = lint_document(LadDocument.load(_sample()))
+        self.assertGreater(result["source"]["networks"], 0)
         self.assertEqual(
             sum(result["summary"].values()),
             len(result["issues"]),

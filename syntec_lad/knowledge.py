@@ -13,9 +13,17 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .edition import EDITION
 from .zhconv import to_simplified
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
+PUBLIC_BLOCK = re.compile(
+    r"<!--\s*public:start\s*-->.*?<!--\s*public:end\s*-->", re.DOTALL
+)
+ALPHA_BLOCK = re.compile(
+    r"<!--\s*alpha:start\s*-->.*?<!--\s*alpha:end\s*-->", re.DOTALL
+)
+HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 # 工艺词 -> 知识库检索建议（索引里没有这些词，但文档里有对应章节）
 DOMAIN_HINTS = {
@@ -31,7 +39,7 @@ DOMAIN_HINTS = {
     "门锁": ["project-conventions", "function-library"],
     "报警": ["patterns", "project-conventions"],
     "原点": ["patterns", "element-grammar"],
-    "换刀": ["function-library", "patterns"],
+    "换刀": ["tool-change-plc", "function-library", "patterns"],
     "对刀": ["function-library"],
     "M码": ["function-library"],
     "注释": ["comment-encoding", "project-conventions"],
@@ -54,13 +62,39 @@ def _reference_root() -> Path:
     return candidates[0]
 
 
+def _blank_comment(match: re.Match[str]) -> str:
+    """Remove a block but keep its line count so reported lines stay valid."""
+
+    return "\n" * match.group(0).count("\n")
+
+
+def _project_edition(text: str) -> str:
+    if EDITION == "alpha":
+        text = PUBLIC_BLOCK.sub(_blank_comment, text)
+    else:
+        text = ALPHA_BLOCK.sub(_blank_comment, text)
+    return HTML_COMMENT.sub(_blank_comment, text)
+
+
+def _hint_path(name: str) -> str | None:
+    root = _reference_root()
+    if (root / "panming" / f"{name}.md").is_file():
+        return f"references/panming/{name}.md"
+    if (root / f"{name}.md").is_file():
+        return f"references/{name}.md"
+    return None
+
+
 @lru_cache(maxsize=8)
 def _load_documents(root_text: str) -> tuple[tuple[str, str], ...]:
     root = Path(root_text)
     documents: list[tuple[str, str]] = []
     for path in sorted(root.rglob("*.md")):
         try:
-            documents.append((path.relative_to(root).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace")))
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            documents.append(
+                (path.relative_to(root).as_posix(), _project_edition(text))
+            )
         except OSError:
             continue
     return tuple(documents)
@@ -128,7 +162,10 @@ def search_knowledge(query: str, *, limit: int = 8) -> dict[str, Any]:
     hints = []
     for keyword, files in DOMAIN_HINTS.items():
         if keyword.casefold() in needle:
-            hints.extend(f"references/panming/{name}.md" for name in files)
+            for name in files:
+                path = _hint_path(name)
+                if path is not None:
+                    hints.append(path)
 
     return {
         "query": query,

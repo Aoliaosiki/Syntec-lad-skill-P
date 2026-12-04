@@ -1,6 +1,6 @@
-# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.9p）
+# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.10p）
 
-[![Version](https://img.shields.io/badge/version-0.3.9p-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.10p-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-green)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](README.md)
 
@@ -15,12 +15,13 @@
   以及润滑/液压/排屑/刀库写法库、`S29/R1/C38` 标准 M 码握手。
 
 > **本仓库是 [`LipsLee/syntec-lad-skill`](https://github.com/LipsLee/syntec-lad-skill) v0.2.2 的优化版。**
-> 当前版本：`0.3.9p`（正式版），仓库：
+> 当前版本：`0.3.10p`（正式版），仓库：
 > [`Aoliaosiki/Syntec-lad-skill-P`](https://github.com/Aoliaosiki/Syntec-lad-skill-P)。
 > 本工具不会点击 LadEditor 界面，不会上传 CNC，也不会直接修改控制器。
 
 ## 目录
 
+- [0.3.10p 重点](#0310p-重点)
 - [0.3.9p 重点](#039p-重点)
 - [0.3.8p 重点](#038p-重点)
 - [0.3.7p 重点](#037p-重点)
@@ -42,7 +43,23 @@
 - [目录结构](#目录结构)
 - [版本与授权](#版本与授权)
 
+## 0.3.10p 重点
+
+正式版与 Alpha 共用以下改进；PLC 轴生成和换刀状态机评审不进入正式版。
+
+- `build` 默认自动合并相邻且条件等价的 network，并打印
+  `normalized: merged N adjacent network(s)`；`--no-normalize` 关闭。
+- `build` 增加 lint 门禁：`error` 一律拒绝；长标题、缺标题、标题含句读、
+  完全没有 `plan.resources` 也拒绝，`--allow-unverified` 才放行；
+  `--strict` 把全部 warning 当阻断。
+- 新增 `resources_missing` 聚合警告，不再因为漏写 resources 而静默通过。
+- 新增随包 Big5 fixture，真实样本测试在缺环境变量时自动回落；
+  默认跳过从 13 项降到 1 项。
+- 修复 12 个失效相对链接，`lookup` 不再漏出版本块 marker。
+
 ## 0.3.9p 重点
+
+正式版与 Alpha 共用以下新增能力；PLC 轴和换刀状态机评审不进入正式版。
 
 ### M 码：S29 读入、R1 取号、C38 放行
 
@@ -438,12 +455,21 @@ python $LadCli inspect .\file.lad --network N0016
 ```powershell
 python $LadCli build .\plan.json .\new.lad
 python $LadCli build .\plan.json .\new.lad --encoding big5
+python $LadCli build .\plan.json .\new.lad --no-normalize
+python $LadCli build .\plan.json .\new.lad --strict
+python $LadCli build .\plan.json .\new.lad --allow-unverified
 python $LadCli build .\plan.json .\new.lad --open
 python $LadCli build .\plan.json .\new.lad --no-native   # 仅诊断，不作交付
 ```
 
 - 目标已存在时默认拒绝覆盖。
 - `--in-place` 才会原子替换并创建带时间戳的 `.bak`。
+- 默认先把相邻且条件等价的 network 自动合并，并打印
+  `normalized: merged N adjacent network(s)`；`--no-normalize` 关闭合并。
+- `build` 会先跑 `plan-lint` 门禁：`error` 一律拒绝；`program_title_missing`、
+  `program_title_too_long`、`program_title_sentence`、`resources_missing`
+  这几条 warning 也会拒绝生成。确需绕过时加 `--allow-unverified`。
+- `--strict` 把全部 warning 也当作阻断。
 - 默认执行 Python 回读 + LadDLL 原生校验。
 
 ### `patch`
@@ -574,6 +600,7 @@ python $LadCli plan-lint .\plan.json --output .\plan-lint.json
 | `resource_readonly_write` | error | 写了 `R81~R100`、`R8000~R8255`、`I` 或 `S` |
 | `register_bitwise_overwrite` | warning | 整字写 `Rn`，但同一计划登记了 `Rn.yy` 位地址 |
 | `resource_missing` | warning | 用了 I/O/C/S 或 `R0~R255` 却没登记 |
+| `resources_missing` | warning | 完全没有 `plan.resources`，但计划使用了需登记的地址；聚合成一条，不逐地址刷屏 |
 | `resource_unused` | info | 登记了但没有任何网络使用 |
 
 
@@ -1314,4 +1341,4 @@ downloads/                     版本分发包与 SHA256
 - 本工具仅用于对自有或已获授权设备的离线梯形图分析与生成；不点击编辑器
   界面、不上传 CNC、不修改控制器。
 
-当前版本：`0.3.9p`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.3.9.Alpha`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。

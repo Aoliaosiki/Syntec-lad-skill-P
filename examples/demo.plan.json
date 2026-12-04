@@ -83,5 +83,14 @@
         }
       ]
     }
+  ],
+  "resources": [
+    {"addr": "I000", "source": "user", "note": "演示：启动按钮"},
+    {"addr": "I001", "source": "user", "note": "演示：停止按钮"},
+    {"addr": "I002", "source": "user", "note": "演示：定时器输入"},
+    {"addr": "I010", "source": "user", "note": "演示：子程序输入"},
+    {"addr": "O000", "source": "user", "note": "演示：自锁输出"},
+    {"addr": "O001", "source": "user", "note": "演示：定时器输出"},
+    {"addr": "O010", "source": "user", "note": "演示：子程序输出"}
   ]
 }

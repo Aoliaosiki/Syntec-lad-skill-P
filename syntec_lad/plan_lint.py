@@ -49,6 +49,18 @@ PROGRAM_TITLE_SENTENCE_RE = re.compile(r"[，,。；;！!？?、]")
 
 PROGRAM_TITLE_MAX_CHARS = 20
 
+# ``build`` refuses these even though ``plan-lint`` reports them as warnings:
+# they are the conventions the field keeps asking for and are cheap to fix
+# before any bytes are generated.
+BUILD_BLOCKING_RULES = frozenset(
+    {
+        "program_title_missing",
+        "program_title_too_long",
+        "program_title_sentence",
+        "resources_missing",
+    }
+)
+
 
 def _operand_key(operand: Any) -> tuple[Any, ...] | None:
     if operand is None:
@@ -945,7 +957,11 @@ def lint_change(
 ) -> dict[str, Any]:
     """Axis and resource checks for a change document (no merge audit)."""
 
-    issues = _axis_issues(change) + _resource_issues(change, change_usage(change))
+    issues = _axis_issues(change) + _resource_issues(
+        change,
+        change_usage(change),
+        require_declaration=False,
+    )
     counts = {"error": 0, "warning": 0, "info": 0}
     for item in issues:
         counts[item["severity"]] = counts.get(item["severity"], 0) + 1
@@ -1024,6 +1040,8 @@ def _conditional_note_ok(index: int, note: str) -> bool:
 def _resource_issues(
     plan: dict[str, Any],
     usage: dict[str, dict[str, Any]],
+    *,
+    require_declaration: bool = True,
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     resources = plan.get("resources")
@@ -1153,6 +1171,23 @@ def _resource_issues(
                 )
             )
 
+    if not has_resources and require_declaration:
+        missing = [address for address in usage if _resource_required(address)]
+        if missing:
+            preview = "、".join(sorted(missing)[:8])
+            suffix = f" 等 {len(missing)} 个地址" if len(missing) > 8 else ""
+            issues.append(
+                _issue(
+                    "resources_missing",
+                    "warning",
+                    f"plan 使用了 {preview}{suffix}，但没有 plan.resources；"
+                    "先列出地址、符号、用途、权限、保持属性和所有者，"
+                    "人确认后再生成",
+                    program=None,
+                    networks=[],
+                )
+            )
+
     declared_bits: dict[int, list[str]] = {}
     for address in declared:
         parsed = parse_register(address)
@@ -1267,6 +1302,89 @@ def _resource_issues(
             )
         )
     return issues
+
+
+def normalize_plan(
+    plan: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Merge adjacent networks whose conditions are logically equivalent.
+
+    A merged pair shares one condition and one action bus, which is the shape
+    MLCEdit draws when the user merges the two rungs.  Flow actions and
+    conditions wider than the shared action bus stay separate: merging them
+    would either duplicate the condition or push the action off its column.
+    """
+
+    merges: list[dict[str, Any]] = []
+    programs = plan.get("programs")
+    if not isinstance(programs, list):
+        return plan, merges
+
+    for program in programs:
+        if not isinstance(program, dict):
+            continue
+        name = str(program.get("name") or "?")
+        networks = program.get("networks")
+        if not isinstance(networks, list):
+            continue
+        kept: list[Any] = []
+        for original_index, network in enumerate(networks, start=1):
+            if not isinstance(network, dict):
+                kept.append(network)
+                continue
+            if kept and isinstance(kept[-1], dict):
+                previous = kept[-1]
+                try:
+                    previous_signature = condition_signature(
+                        previous.get("condition")
+                    )
+                    signature = condition_signature(network.get("condition"))
+                except LadError:
+                    kept.append(network)
+                    continue
+                previous_widths = _network_widths(previous)
+                widths = _network_widths(network)
+                if (
+                    previous_signature == signature
+                    and not _has_flow_action(previous)
+                    and not _has_flow_action(network)
+                    and previous_widths
+                    and widths
+                ):
+                    action_start = 8 if 2 in previous_widths or 2 in widths else 9
+                    max_width = max(
+                        _condition_width(previous.get("condition")),
+                        _condition_width(network.get("condition")),
+                    )
+                    if max_width <= action_start:
+                        previous_actions = previous.get("actions")
+                        actions = network.get("actions")
+                        if isinstance(previous_actions, list) and isinstance(
+                            actions, list
+                        ):
+                            previous["actions"] = previous_actions + actions
+                            previous_comment = str(
+                                previous.get("comment") or ""
+                            ).strip()
+                            comment = str(network.get("comment") or "").strip()
+                            if comment:
+                                previous["comment"] = (
+                                    f"{previous_comment}\n{comment}"
+                                    if previous_comment
+                                    else comment
+                                )
+                            merges.append(
+                                {
+                                    "program": name,
+                                    "from": f"N{original_index:04d}",
+                                    "into": f"N{len(kept):04d}",
+                                    "actions": len(actions),
+                                }
+                            )
+                            continue
+            kept.append(network)
+        program["networks"] = kept
+    return plan, merges
 
 
 def lint_plan(

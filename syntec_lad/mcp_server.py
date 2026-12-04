@@ -70,7 +70,9 @@ TOOLS: list[dict[str, Any]] = [
         "name": "build_plan",
         "description": (
             "Build a new .lad from a reviewed syntec-lad-plan/v1 JSON file. "
-            "Native LadDLL validation is enabled by default."
+            "Adjacent networks with equivalent conditions are merged first, "
+            "and naming/resource warnings block generation unless "
+            "allow_unverified is set. Native LadDLL validation is enabled by default."
         ),
         "inputSchema": {
             "type": "object",
@@ -81,6 +83,21 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "default": False,
                     "description": "skip LadDLL only for a parser-only diagnostic",
+                },
+                "no_normalize": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "do not merge equivalent adjacent networks",
+                },
+                "strict": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "treat every lint warning as blocking",
+                },
+                "allow_unverified": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "build even when the naming or resource gate fails",
                 },
             },
             "required": ["plan", "output"],
@@ -102,6 +119,11 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "default": False,
                     "description": "skip LadDLL only for a parser-only diagnostic",
+                },
+                "strict": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "treat every lint warning as blocking",
                 },
             },
             "required": ["lad", "change", "output"],
@@ -343,6 +365,12 @@ def _tool_lookup(args: dict[str, Any]) -> dict[str, Any]:
 
 def _tool_build(args: dict[str, Any]) -> dict[str, Any]:
     command = ["build", str(args["plan"]), str(args["output"])]
+    if args.get("no_normalize"):
+        command.append("--no-normalize")
+    if args.get("strict"):
+        command.append("--strict")
+    if args.get("allow_unverified"):
+        command.append("--allow-unverified")
     if args.get("no_native"):
         command.append("--no-native")
     return _run_cli(command)
@@ -357,6 +385,8 @@ def _tool_patch(args: dict[str, Any]) -> dict[str, Any]:
     ]
     if args.get("no_native"):
         command.append("--no-native")
+    if args.get("strict"):
+        command.append("--strict")
     return _run_cli(command)
 
 

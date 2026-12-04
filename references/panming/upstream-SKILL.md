@@ -57,7 +57,7 @@ agent_created: true
 - `condition` + `action`：适合简单的「条件串联 → 一个输出」。
 - `elements`：按视觉从左到右给完整列表。**凡带并联、带运算块、一行多个输出，一律用这个**，`condition/action` 表达不了。
 
-元件语法见 `references/element-grammar.md`（含 `parallel` 嵌套写法、定时器/计数器/比较块字段）。
+元件语法见 `element-grammar.md`（含 `parallel` 嵌套写法、定时器/计数器/比较块字段）。
 
 ---
 
@@ -121,7 +121,7 @@ Parameter 由系统参数 No.3401 ~ No.3420 的 MLC 参数，以规划同一个 
 `C` 段同理：写合法，但每一个都接到 CNC 内核上，随手拿 `C100` 当标志位可能就是在按急停。
 **要接 CNC 信号，先 `lookup_address` 查清楚再写**。地址库收录 602 条标准地址，支持按地址查
 （`C36`）也支持按中文/英文关键词反查（`倍率`、`原点`、`JOG`），给一个裸字（`A`、`S`、`R`）
-会返回元件定义和点数 —— 另外 `references/address-map.md` 里有从厂商手册抽出的 C/S 全表
+会返回元件定义和点数 —— 另外 `address-map.md` 里有从厂商手册抽出的 C/S 全表
 （各 512 点）和 R 分配表，查不到就看那张。
 
 还有一条容易忽略的：**能取位的 R 只有 `R0`~`R639` 这一段，`R640` 起一律不行**。
@@ -216,7 +216,7 @@ Parameter 由系统参数 No.3401 ~ No.3420 的 MLC 参数，以规划同一个 
 
 现场调试时接线一定会改——按钮换常开/常闭、阀换点位、加个门开关。
 如果 `I5` 散在 30 处梯形图里当条件，改一次接线要翻遍全程序；如果 `I5` 只在一处映射成 `A305`，
-**改一行就完事**。这也是 `A300+n` / `A400+n` 两段镜像要留空的原因（见 `references/project-conventions.md` §1、§2）。
+**改一行就完事**。这也是 `A300+n` / `A400+n` 两段镜像要留空的原因（见 `project-conventions.md` §1、§2）。
 
 这条是**规范，不是现状**：真机里不少 `O` 点直接串 2~5 个条件驱动，没有 `A400` 那层。
 别人的老程序不算错，但新写的按这条来。
@@ -282,8 +282,8 @@ add_comment_line("; 功能: 換刀完成後吹氣 2 秒, 手動模式下可由 A
 1. **`add_comment_line` 写整行注释（ct=1）会占用编辑器的行号**。加 5 条程序头注释，后面所有梯形图行就整体后移 5 行。给用户报行号时必须用 `read_ladder` 返回的 `editor_row_start`，不要用段序号。
 2. **`set_comment` 写的是元件批注（ct=4），挂在地址上、不占行**。真机文件里就是一条 `地址 \t短批注 \t长批注`，短批注和长批注存在同一条记录里，所以两个字段要一起填。这才是给 I/O 点做说明的正确工具。
 
-编码细节与完整对照表见 `references/comment-encoding.md`；三层注释的写作要求和实例见
-`references/project-conventions.md` §6。
+编码细节与完整对照表见 `comment-encoding.md`；三层注释的写作要求和实例见
+`project-conventions.md` §6。
 
 ---
 
@@ -380,13 +380,13 @@ python scripts/check_lad.py 程序.lad -v       # 逐行打印
 
 | 文件 | 什么时候读 |
 |---|---|
-| `references/address-map.md` | 定地址时查：C/S 全表（各 512 点）、R 区权限、内部标志该放哪 |
-| `references/project-conventions.md` | 动手前看：地址分区、`I`/`O` 一点一义、`R13`~`R18`、程序骨架、选配走 `R8xx`、三层注释写法，以及「哪些统计只是样本特征」 |
-| `references/element-grammar.md` | 写 `add_rung` 时查元件字段；并联嵌套、定时器精度、比较块 |
-| `references/patterns.md` | 拿到工艺需求先看有没有现成模式（自动/手动、锁存报警、单次动作、步序、互锁…） |
-| `references/function-library.md` | 写具体功能时查：润滑 / 液压站 / **排屑机与冷却辅机** / 刀库刀塔 / M 码，含四台真机做法对比、推荐版元件清单、参数与状态位分配、各家踩过的坑 |
-| `references/lad-format.md` | 排错、或需要理解字节结构时；含 END 双格、连接位、批注块布局 |
-| `references/comment-encoding.md` | 写注释前；含 cp950 规则与简体→繁体对照表 |
+| `address-map.md` | 定地址时查：C/S 全表（各 512 点）、R 区权限、内部标志该放哪 |
+| `project-conventions.md` | 动手前看：地址分区、`I`/`O` 一点一义、`R13`~`R18`、程序骨架、选配走 `R8xx`、三层注释写法，以及「哪些统计只是样本特征」 |
+| `element-grammar.md` | 写 `add_rung` 时查元件字段；并联嵌套、定时器精度、比较块 |
+| `patterns.md` | 拿到工艺需求先看有没有现成模式（自动/手动、锁存报警、单次动作、步序、互锁…） |
+| `function-library.md` | 写具体功能时查：润滑 / 液压站 / **排屑机与冷却辅机** / 刀库刀塔 / M 码，含四台真机做法对比、推荐版元件清单、参数与状态位分配、各家踩过的坑 |
+| `lad-format.md` | 排错、或需要理解字节结构时；含 END 双格、连接位、批注块布局 |
+| `comment-encoding.md` | 写注释前；含 cp950 规则与简体→繁体对照表 |
 | `scripts/check_lad.py` | 文件疑似被改坏时做字节级体检 |
 | `scripts/zh_tw.py` | 注释转繁体 / 检查可编码性 |
 | `assets/build_program.py` | 离线生成模板（MCP 不可用时的退路），也可作交付脚本骨架 |

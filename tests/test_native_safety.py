@@ -18,7 +18,15 @@ from syntec_lad.native import (
 )
 
 SAMPLE_ENV = os.environ.get("SYNTEC_LAD_SAMPLE")
-SAMPLE = Path(SAMPLE_ENV) if SAMPLE_ENV else None
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "big5_sample.lad"
+
+
+def _sample() -> Path:
+    if SAMPLE_ENV:
+        candidate = Path(SAMPLE_ENV)
+        if candidate.is_file():
+            return candidate
+    return FIXTURE
 
 
 def small_plan() -> dict:
@@ -140,17 +148,12 @@ class NativeSafetyTests(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(result["error_count"], 0)
 
-    @unittest.skipUnless(
-        SAMPLE is not None and SAMPLE.exists(),
-        "real cnc.lad sample is unavailable",
-    )
-    def test_native_validation_of_real_sample(self) -> None:
-        assert SAMPLE is not None
+    def test_native_validation_of_sample(self) -> None:
         try:
             find_lad_dll()
         except Exception as exc:
             self.skipTest(f"native LadDLL unavailable: {exc}")
-        result = validate_native(SAMPLE)
+        result = validate_native(_sample())
         self.assertTrue(result["passed"])
         self.assertEqual(result["error_count"], 0)
 

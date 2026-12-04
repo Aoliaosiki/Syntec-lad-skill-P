@@ -57,6 +57,11 @@ class CliTests(unittest.TestCase):
                                 ],
                             }
                         ],
+                        "resources": [
+                            {"addr": "I000", "source": "user"},
+                            {"addr": "O001", "source": "user"},
+                            {"addr": "O002", "source": "user"},
+                        ],
                     },
                     ensure_ascii=False,
                 ),

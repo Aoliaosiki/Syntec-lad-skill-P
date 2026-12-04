@@ -140,5 +140,19 @@
         }
       ]
     }
+  ],
+  "resources": [
+    {"addr": "I000", "source": "user", "note": "MVP：启动"},
+    {"addr": "I001", "source": "user", "note": "MVP：停止"},
+    {"addr": "I002", "source": "user", "note": "MVP：并联输入 1"},
+    {"addr": "I003", "source": "user", "note": "MVP：并联输入 2"},
+    {"addr": "I004", "source": "user", "note": "MVP：定时器输入"},
+    {"addr": "I005", "source": "user", "note": "MVP：计数器输入"},
+    {"addr": "I010", "source": "user", "note": "MVP：子程序输入"},
+    {"addr": "O000", "source": "user", "note": "MVP：自锁输出"},
+    {"addr": "O001", "source": "user", "note": "MVP：并联输出"},
+    {"addr": "O002", "source": "user", "note": "MVP：比较输出"},
+    {"addr": "O010", "source": "user", "note": "MVP：子程序输出"},
+    {"addr": "R1", "source": "user", "note": "MVP：数据传送寄存器"}
   ]
 }

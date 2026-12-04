@@ -103,6 +103,9 @@ python .\tools\lad_parser.py .\source.lad --no-write
   `mixed_action_too_wide`，此时缩短串联条件或保留多个 network。
   `JMP`/`JSR`/`MSG` 不能与其它动作共用母线，`plan-lint` 会报
   `flow_action_not_mergeable`。
+- `build` 默认执行同一套等价判断，把可合并的相邻 network 自动并成一个，
+  并打印 `normalized: merged N adjacent network(s)`。`--no-normalize` 关闭
+  自动合并；`--strict` 把所有 warning 也当作阻断。
 - 只有部分条件相同时，不要擅自新增中间继电器；保持多个 network，或使用
   用户确认过的 A 区中间标志。
 
@@ -145,6 +148,7 @@ python .\tools\lad_parser.py .\source.lad --no-write
 ```powershell
 python $LadCli plan-lint .\plan.json
 python $LadCli build .\plan.json .\generated.lad
+python $LadCli build .\plan.json .\generated.lad --strict
 ```
 
 只有 Python 回读和 LadDLL 原生校验都通过后，命令才会输出成功状态。

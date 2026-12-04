@@ -14,17 +14,20 @@ from syntec_lad.patch import CHANGE_SCHEMA, apply_change_plan
 
 
 SAMPLE_ENV = os.environ.get("SYNTEC_LAD_SAMPLE") or os.environ.get("SYNTEC_SAMPLE_LAD")
-SAMPLE = Path(SAMPLE_ENV) if SAMPLE_ENV else None
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "big5_sample.lad"
 
 
-@unittest.skipUnless(
-    SAMPLE is not None and SAMPLE.is_file(),
-    "real cnc.lad sample is unavailable",
-)
+def _sample() -> Path:
+    if SAMPLE_ENV:
+        candidate = Path(SAMPLE_ENV)
+        if candidate.is_file():
+            return candidate
+    return FIXTURE
+
+
 class PatchTests(unittest.TestCase):
     def setUp(self) -> None:
-        assert SAMPLE is not None
-        self.document = LadDocument.load(SAMPLE)
+        self.document = LadDocument.load(_sample())
         self.inspection = inspect_document(self.document)
 
     def _first_candidate(self) -> dict:

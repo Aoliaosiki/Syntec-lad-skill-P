@@ -23,7 +23,7 @@ interlock relationship.
 
 ## Edition
 
-This is the public edition (`0.3.9p`). PLC-axis generation (`AX MOVE` /
+This is the public edition (`0.3.10p`). PLC-axis generation (`AX MOVE` /
 `AX RUN` / `AX STOP`) is hard-prohibited here; the Alpha-only instructions were
 removed at build time.
 
@@ -233,6 +233,13 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      series string or keep those networks separate. `JMP`/`JSR`/`MSG` are
      flow actions and must stay in their own rows; `plan-lint` reports them as
      `flow_action_not_mergeable`.
+   - `build` performs the same merge automatically before compiling and prints
+     `normalized: merged N adjacent network(s)`; `--no-normalize` keeps the
+     original rows. It also runs the `plan-lint` gate: errors and the
+     naming/resource warnings (`program_title_missing`,
+     `program_title_too_long`, `program_title_sentence`, `resources_missing`)
+     block generation. Use `--allow-unverified` only when the user explicitly
+     accepts an unreviewed plan, and `--strict` to block every warning.
 
 6. **Generate a new output by default.**
 
