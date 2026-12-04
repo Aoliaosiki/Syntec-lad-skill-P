@@ -30,7 +30,7 @@ def axis_plan() -> dict:
 class EditionGateTests(unittest.TestCase):
     def test_public_edition_rejects_axis_generation(self) -> None:
         if AXIS_GENERATION:
-            self.skipTest("Alpha edition enables PLC-axis generation")
+            self.skipTest("axis generation is enabled in this build")
         with self.assertRaises(LadValidationError) as raised:
             compile_plan(axis_plan())
         self.assertIn("HARD-DISABLED", str(raised.exception))

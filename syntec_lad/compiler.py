@@ -304,7 +304,7 @@ def _parse_action(action: Any) -> Action:
                 "can cause machine collision, equipment damage, or personal "
                 "injury; the public edition has no axis safety validation. Do "
                 "not bypass this gate or hand-assemble axis records. Stop and "
-                "use the Alpha edition after a dedicated safety review."
+                "do not generate PLC-axis records in this edition."
             )
         axis = parse_axis(str(action.get("axis", "")))
         if op == "AXSTOP":

@@ -13,7 +13,7 @@
   合并会保留后一个 network 的 comment，流程动作和超宽条件不合并。
 - 完全省略 `plan.resources` 时新增 `resources_missing` 聚合警告；
   `syntec-lad-change/v1` 保持原有的宽松行为，不新增此警告。
-- `lookup` 不再输出 public/alpha 版本块的原始注释 marker，`换刀` 关键词
+- `lookup` 不再输出版本块的原始注释 marker，`换刀` 关键词
   路由优先指向换刀评审文档，并支持 `references/` 根目录下的知识文件。
 - 修复 `references/panming/upstream-SKILL.md` 的 12 个失效相对链接。
 
@@ -91,8 +91,7 @@
 - `resources` 为每个 R 地址附带分区/归属/权限/保持/位存取，并输出 R 分区占用
   汇总；写系统接口区时按 `write_assessment` 分级告警。
 - `tests/test_registers.py`：分区覆盖、位存取、保持、条件区和 `@` 映射测试。
-- 正式版和 Alpha 版共用一套实现；正式版构建关闭轴生成，并裁掉 Alpha
-  文档与轴参考文件。
+- 正式版构建关闭轴生成，并裁掉轴文档与轴参考文件。
 
 ### Fixed
 
@@ -107,7 +106,7 @@
   `axis_not_supported`，不再静默接受。这是 `build-public.ps1` 的版本开关，
   不是 `syntec-lad-change/v1` 新支持了轴：change 的 `network` 仍是自由结构，
   其中若出现 AX 动作，正式版 `plan-lint`/`patch` 也会以 `axis_not_supported`
-  拒绝。只有 Alpha 的 plan schema 定义了 AX 分支，正式版构建会裁掉该分支。
+  拒绝。正式版构建会裁掉 plan schema 里的轴分支。
 
 ### Verified
 

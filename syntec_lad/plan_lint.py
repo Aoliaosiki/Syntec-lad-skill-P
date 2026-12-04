@@ -454,7 +454,7 @@ def _axis_issues(container: dict[str, Any]) -> list[dict[str, Any]]:
                             f"{op} 在正式版被硬性禁止：正式版不生成、也不校验 "
                             "PLC 轴动作。轴运动可能导致撞机、设备损坏或人身伤害；"
                             "严禁绕过门禁、手改 .lad 或手工拼装轴记录。请停止写入，"
-                            "改用 Alpha 版并先完成专项安全评审。",
+                            "本版不生成 PLC 轴动作。",
                             program=program,
                             networks=[network_id],
                         )

@@ -24,8 +24,8 @@ interlock relationship.
 ## Edition
 
 This is the public edition (`0.3.10p`). PLC-axis generation (`AX MOVE` /
-`AX RUN` / `AX STOP`) is hard-prohibited here; the Alpha-only instructions were
-removed at build time.
+`AX RUN` / `AX STOP`) is hard-prohibited here and axis records are rejected at
+plan time.
 
 Check the installed edition with `python -m syntec_lad.cli --version`. Never
 mix the two editions' rules within one answer.
@@ -47,8 +47,8 @@ mix the two editions' rules within one answer.
   the edition gate. PLC-axis motion can cause machine collision, equipment
   damage, or personal injury; this edition provides no axis configuration,
   axis-group, or macro-contract validation, so there is no safe way to use it
-  here. Stop and tell the user to switch to the Alpha edition for a dedicated
-  safety review.
+  here. Stop and tell the user that this edition does not support PLC-axis
+  generation.
 - Translate a requested process into a reviewed ladder structure using the
   knowledge references.
 
@@ -177,7 +177,7 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
    can cause collision, equipment damage, or personal injury; the public
    edition has no axis configuration, axis-group, or macro-contract
    validation. Do not bypass the gate or edit raw axis records. Stop and tell
-   the user to use the Alpha edition after a dedicated safety review.
+  the user that this edition does not support PLC-axis generation.
 
 4. **Select and adapt a structure.** If the request matches a pattern or
    function-library section, adapt the structure, not the machine-specific

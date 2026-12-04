@@ -137,8 +137,7 @@ python .\tools\lad_parser.py .\source.lad --no-write
 **硬性禁止 PLC 轴动作。** 正式版不得生成、拼接、手改、patch 写入或以任何
 方式注入 `AX MOVE` / `AX RUN` / `AX STOP`，也不得绕过门禁。轴运动一旦出错
 可能导致撞机、设备损坏或人身伤害；正式版不校验轴配置、轴群状态和宏合同，
-不存在“安全使用”的路径。收到轴需求时停止写入，改用 Alpha 版并先完成专项
-安全评审。
+不存在“安全使用”的路径。收到轴需求时停止写入，并说明本版不提供轴生成。
 
 格式样例见 `examples/demo.plan.json` 和 `examples/mvp.plan.json`。其中的
 地址和预置值全部是占位示例。
@@ -283,5 +282,5 @@ $env:SYNTEC_LAD_EDITOR = 'C:\path\to\LadEditor\MLCEdit.exe'
 遇到这些记录时只做只读检查或逐字节保留，不要尝试重新编码。
 
 **硬性禁止 PLC 轴写入。** 正式版拒绝任何轴动作计划和轴记录写入；不得通过
-手改 `.lad`、复制 Alpha 产物或绕过 `axis_not_supported` 的方式继续。轴运动
-可能导致撞机、设备损坏或人身伤害，必须改用 Alpha 版并完成现场安全评审。
+手改 `.lad`、回填外部轴记录或绕过 `axis_not_supported` 的方式继续。轴运动
+可能导致撞机、设备损坏或人身伤害，本版不提供轴写入能力。

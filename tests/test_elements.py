@@ -2,8 +2,8 @@
 
 This verifies that the compiler can emit a file containing I/O, A, C, S, R,
 TM and CT records, that Python readback sees every family, and that the native
-LadDLL accepts the result when it is installed.  The Alpha edition adds three
-AX records to the same plan.
+LadDLL accepts the result when it is installed.  The axis-capable build adds
+three AX records to the same plan.
 """
 
 from __future__ import annotations

@@ -45,7 +45,7 @@
 
 ## 0.3.10p 重点
 
-正式版与 Alpha 共用以下改进；PLC 轴生成和换刀状态机评审不进入正式版。
+本版重点：
 
 - `build` 默认自动合并相邻且条件等价的 network，并打印
   `normalized: merged N adjacent network(s)`；`--no-normalize` 关闭。
@@ -59,7 +59,7 @@
 
 ## 0.3.9p 重点
 
-正式版与 Alpha 共用以下新增能力；PLC 轴和换刀状态机评审不进入正式版。
+本版新增以下能力：
 
 ### M 码：S29 读入、R1 取号、C38 放行
 
@@ -1341,4 +1341,4 @@ downloads/                     版本分发包与 SHA256
 - 本工具仅用于对自有或已获授权设备的离线梯形图分析与生成；不点击编辑器
   界面、不上传 CNC、不修改控制器。
 
-当前版本：`0.3.9.Alpha`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.3.10p`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。

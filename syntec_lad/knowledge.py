@@ -20,7 +20,7 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$", re.MULTILINE)
 PUBLIC_BLOCK = re.compile(
     r"<!--\s*public:start\s*-->.*?<!--\s*public:end\s*-->", re.DOTALL
 )
-ALPHA_BLOCK = re.compile(
+OTHER_EDITION_BLOCK = re.compile(
     r"<!--\s*alpha:start\s*-->.*?<!--\s*alpha:end\s*-->", re.DOTALL
 )
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -72,7 +72,7 @@ def _project_edition(text: str) -> str:
     if EDITION == "alpha":
         text = PUBLIC_BLOCK.sub(_blank_comment, text)
     else:
-        text = ALPHA_BLOCK.sub(_blank_comment, text)
+        text = OTHER_EDITION_BLOCK.sub(_blank_comment, text)
     return HTML_COMMENT.sub(_blank_comment, text)
 
 
