@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.11 - 2026-12-09
+
+### Added
+
+- Plan condition 新增 `gate`：允许 `TIM`、`CNT*` 串在通路中间
+  （`{"all": [{...}, {"gate": {...}}, ...]}`），由上游条件驱动、
+  定时/计数完成时导通下游负载。
+- `MOV`、算术和逻辑块明确为输出指令：只能放在 `actions` 的最右侧。
+  官方《PLC元件介绍》写的是“输入 ON 时执行搬移/运算”，不是“结果为真
+  时输出 ON”；因此 `plan-lint` 对写进 `condition.gate` 的这类指令报
+  `gate_action_not_allowed`，编译器直接拒绝。
+- `plan-lint` 新增 `series_gate_in_actions`：提示 `actions` 里的多个功能块
+  是并联输出，若要串联必须使用 `condition.gate`。
+- `plan-lint` 新增 `same_action_split_network`：同一动作被拆成相邻两条
+  network 时，提示合并为一条 `any` 条件，公共前缀只画一次。
+
+### Fixed
+
+- 含行内 `TIM`/`CNT*` 的整行现在可以直接用 plan 表达，不再需要拆成多条
+  等价 network 才能删除末尾指令。历史写法 `MOV → TIM → OUT` 按语义拆成
+  两条同条件 network：一条写 `MOV`，一条用 `TIM` gate 驱动 `OUT`。
+- 含 `gate` 的网络禁止回退到 DNF/expanded 布局，避免功能块被复制或重排；
+  超宽时报 `gate_condition_too_wide`。
+- 含 `gate` 的相邻 network 不参与自动合并，防止执行顺序被改变。
+
 ## 0.3.10p - 2026-12-04
 
 ### Fixed

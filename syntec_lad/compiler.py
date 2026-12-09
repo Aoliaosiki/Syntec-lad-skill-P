@@ -37,6 +37,21 @@ PLAN_SCHEMA = "syntec-lad-plan/v1"
 PROGRAM_NAME_RE = re.compile(r"^[A-Za-z0-9]{1,6}$")
 FLOW_STRING_RE = re.compile(r"^[A-Za-z0-9_]{1,6}$")
 
+# Function blocks that can sit in the middle of a series path.  Timers and
+# counters are both driven by the upstream condition and act as a gate for
+# everything to their right: they only conduct when done.  MOV, arithmetic and
+# logic blocks are output instructions: official documentation says they
+# "execute when the input is ON", not that they produce a boolean result.
+# Coils, data operations and flow instructions are therefore excluded.
+GATE_OPS = frozenset({
+    "TIM",
+    "CNTUP",
+    "CNTDOWN",
+    "CNTRESET",
+    "CNTRINGUP",
+    "CNTRINGDOWN",
+})
+
 
 @dataclass(frozen=True)
 class Leaf:
@@ -165,7 +180,7 @@ def _parse_condition_node(condition: Any) -> ConditionNode:
         return ConditionNode("true")
     if not isinstance(condition, dict):
         raise LadValidationError("network condition must be an object")
-    allowed_keys = {"all", "any", "contact", "compare", "always"}
+    allowed_keys = {"all", "any", "contact", "compare", "always", "gate"}
     if "contact" in condition:
         allowed_keys.add("normally")
     unknown_keys = set(condition) - allowed_keys
@@ -174,12 +189,13 @@ def _parse_condition_node(condition: Any) -> ConditionNode:
             "unknown condition field(s): " + ", ".join(sorted(unknown_keys))
         )
     present_keys = [
-        key for key in ("all", "any", "contact", "compare", "always")
+        key for key in ("all", "any", "contact", "compare", "always", "gate")
         if key in condition
     ]
     if len(present_keys) != 1:
         raise LadValidationError(
-            "condition must contain exactly one of all, any, contact, compare, or always"
+            "condition must contain exactly one of all, any, contact, compare, "
+            "always, or gate"
         )
     if "all" in condition:
         values = condition["all"]
@@ -245,13 +261,45 @@ def _parse_condition_node(condition: Any) -> ConditionNode:
             "leaf",
             leaf=Leaf("compare", raw_opcode, 2, other, value, source=relation),
         )
+    if "gate" in condition:
+        gate = condition["gate"]
+        if not isinstance(gate, dict):
+            raise LadValidationError("condition.gate must be an action object")
+        action = _parse_action(gate)
+        if action.op not in GATE_OPS:
+            raise LadValidationError(
+                "condition.gate only accepts TIM or counter actions; "
+                f"got {action.op}. MOV/arithmetic/logic blocks are output "
+                "instructions and must stay in actions at the rightmost column"
+            )
+        if action.width != 2:
+            raise LadValidationError(
+                "condition.gate actions must be two cells wide"
+            )
+        return ConditionNode(
+            "leaf",
+            leaf=Leaf(
+                "gate",
+                action.opcode,
+                action.width,
+                action.op1,
+                action.op2,
+                source=action.op,
+            ),
+        )
     if "always" in condition:
         if not condition["always"]:
             raise LadValidationError("condition.always must be true when used")
         return ConditionNode("true")
     raise LadValidationError(
-        "condition must contain all, any, contact, compare, or always"
+        "condition must contain all, any, contact, compare, always, or gate"
     )
+
+
+def _condition_contains_gate(node: ConditionNode) -> bool:
+    if node.kind == "leaf":
+        return node.leaf is not None and node.leaf.kind == "gate"
+    return any(_condition_contains_gate(child) for child in node.children)
 
 
 def _condition_dnf(node: ConditionNode) -> list[list[Leaf]]:
@@ -704,6 +752,8 @@ def _compile_tree_rows(
     two-cell timers/counters/flow actions start at column 8.  A mixed group
     therefore places the bus at column 8 and gives each coil its own LINE,
     which is the same leading cell a normal coil rung already uses.
+    ``condition.gate`` leaves stay in the condition tree, so they appear
+    before the action column instead of beside it.
     """
 
     if not actions:
@@ -939,7 +989,7 @@ def _compile_network_rows(
     layout: str = "auto",
 ) -> list[bytes]:
     condition = _parse_condition_node(network.get("condition"))
-    terms = _condition_dnf(condition)
+    has_gate = _condition_contains_gate(condition)
     actions_raw = network.get("actions")
     if not isinstance(actions_raw, list) or not actions_raw:
         raise LadValidationError("each network requires at least one action")
@@ -947,6 +997,11 @@ def _compile_network_rows(
     layout_mode = str(network.get("layout", layout)).lower()
     if layout_mode not in ("auto", "expanded"):
         raise LadValidationError("layout must be 'auto' or 'expanded'")
+    if has_gate and layout_mode != "auto":
+        raise LadUnsupportedError(
+            "networks with series function blocks (condition.gate) only support "
+            "layout 'auto'; expanded/DNF layouts would duplicate the block"
+        )
 
     # A network in the plan means one conditional network.  Actions driven by
     # the same condition are laid out as parallel outputs behind a single bus,
@@ -962,9 +1017,17 @@ def _compile_network_rows(
     if layout_mode == "auto":
         try:
             return _compile_tree_rows(condition, actions, encoding=encoding)
-        except LadUnsupportedError:
+        except LadUnsupportedError as exc:
+            if has_gate:
+                raise LadUnsupportedError(
+                    "network with series function blocks cannot be laid out: "
+                    f"{exc}. Keep each gate on one series path, shorten the rung, "
+                    "or split at a timer/counter contact (LDT/LDTI) instead of "
+                    "reusing the timer/counter in another network."
+                ) from exc
             pass
 
+    terms = _condition_dnf(condition)
     all_rows: list[bytes] = []
     for action in actions:
         if action.width == 2 and action.action_slot != 8:

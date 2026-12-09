@@ -1,6 +1,6 @@
 ---
 name: syntec-lad
-description: Inspect, lint, generate, patch, remap, diff, and natively validate native Syntec MLCEdit/LadEditor .lad ladder files using deterministic JSON plans and hash-pinned changes; cross-check a delivery against paramext.pxt, ParamExt_CHS/CHT/COM.xml, AlarmPLC_*.xml and an IO point table, and auto-discover MB/SB/package backup layouts. Includes an engineering knowledge library for SYNTEC PLC ladder design, including 8 element classes, C/S/R address map, R register zones with owner/permission/retain/bit-access/Pr conditions, piecewise @ global-variable to R mapping (@1~@400 is not R1~R400) and R@R indirect-addressing rules, 602-address index, 12 process patterns, lubrication/hydraulic/chip-conveyor/tool-magazine/M-code function library, field conventions, comment encoding, and anti-patterns. Use for 新代/SYNTEC PLC 梯形图, .lad, MB/SB 备份, ladder, I/O 点位表, 参数表核对, 报警文案核对, 润滑/液压/排屑/刀库/M 码/报警/互锁 work; also covers I/O/register resource planning with human-confirmed plan.resources, graded comment coverage, and optional Confluence cross-verification with explicit offline degradation; do not use for .il/PDF/screenshot conversion, GUI click automation, or CNC upload.
+description: Inspect, lint, generate, patch, remap, diff, and natively validate native Syntec MLCEdit/LadEditor .lad ladder files using deterministic JSON plans and hash-pinned changes, including inline TIM/CNT series gates before a coil; cross-check a delivery against paramext.pxt, ParamExt_CHS/CHT/COM.xml, AlarmPLC_*.xml and an IO point table, and auto-discover MB/SB/package backup layouts. Includes an engineering knowledge library for SYNTEC PLC ladder design, including 8 element classes, C/S/R address map, R register zones with owner/permission/retain/bit-access/Pr conditions, piecewise @ global-variable to R mapping (@1~@400 is not R1~R400) and R@R indirect-addressing rules, 602-address index, 12 process patterns, lubrication/hydraulic/chip-conveyor/tool-magazine/M-code function library, field conventions, comment encoding, and anti-patterns. Use for 新代/SYNTEC PLC 梯形图, .lad, MB/SB 备份, ladder, I/O 点位表, 参数表核对, 报警文案核对, 润滑/液压/排屑/刀库/M 码/报警/互锁 work; also covers I/O/register resource planning with human-confirmed plan.resources, graded comment coverage, and optional Confluence cross-verification with explicit offline degradation; do not use for .il/PDF/screenshot conversion, GUI click automation, or CNC upload.
 metadata:
   short-description: Edit, validate, and design Syntec .lad ladder logic safely
 ---
@@ -23,7 +23,7 @@ interlock relationship.
 
 ## Edition
 
-This is the public edition (`0.3.10p`). PLC-axis generation (`AX MOVE` /
+This is the public edition (`0.3.11`). PLC-axis generation (`AX MOVE` /
 `AX RUN` / `AX STOP`) is hard-prohibited here and axis records are rejected at
 plan time.
 
@@ -219,9 +219,30 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      **one** network's `actions` array. The compiler draws that condition
      once and stacks the actions on parallel rows behind a single vertical
      bus; it no longer repeats the condition per coil. Split networks only
-     when the conditions really differ. If actions share only a prefix, do
-     not invent an intermediate `A` relay: keep separate networks unless the
-     user supplies a reviewed scratch address.
+     when the conditions really differ.
+   - When the **same** action is driven by several trigger sources, keep it
+     in one network and put the alternatives under `any`:
+     `{"all": [{"contact": "A381"}, {"any": [{"contact": "A370"},
+     {"contact": "A365"}]}]}`. The common prefix is drawn once and the
+     branches share left/right buses. Do not emit two networks that repeat
+     the prefix; `plan-lint` reports `same_action_split_network`.
+   - If **different** actions merely share a prefix, do not invent an
+     intermediate `A` relay: keep separate networks unless the user supplies
+     a reviewed scratch address.
+   - A timer/counter that must run **before** the final output belongs in
+     the condition, not in `actions`:
+     `{"all": [{"contact": "I000"}, {"gate": {"op": "TIM", ...}},
+     {"contact": "I001"}]}`. `condition.gate` accepts only `TIM` and `CNT*`;
+     it is driven by the upstream condition and gates everything to its right
+     until done. `MOV` and `ADD/SUB/MUL/DIV/AND/OR/XOR` are output
+     instructions: they belong at the rightmost column in `actions`, never in
+     `condition.gate`.
+     Gates keep their order: the compiler never expands, duplicates, or
+     auto-merges a gate network. If it cannot fit in the action column, it
+     fails instead of falling back to DNF. Split only at a timer/counter
+     contact (`LDT/LDTI/LDC/LDCI`).
+     Putting two gate-capable actions in `actions` draws them as **parallel**
+     outputs; `plan-lint` reports `series_gate_in_actions` for that shape.
    - Before building, run `plan-lint` on the JSON document. It compares
      conditions after DNF normalization, so `A∧(B∨C)` and `(A∧B)∨(A∧C)`, or
      the same contacts written in a different order, are reported as one
@@ -413,6 +434,10 @@ delivery unless the user explicitly asks for a parser-only diagnostic.
   the oil cooler may need to keep running after the spindle stops.
 - Treating a single machine's use of rising-edge buttons, compare blocks, or
   non-latching alarms as an editor rule.
+- Putting `TIM`/`CNT*` in `actions` when it must run **before** the coil:
+  `actions` are parallel outputs; a timer/counter series block belongs in
+  `condition.gate`. `MOV`/arithmetic/logic are output instructions and stay
+  at the rightmost column in `actions`.
 - Claiming "logic verified" after format validation without simulation or
   target-machine checks.
 

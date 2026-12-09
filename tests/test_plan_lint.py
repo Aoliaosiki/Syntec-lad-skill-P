@@ -4,7 +4,13 @@ import re
 import unittest
 
 from syntec_lad.edition import AXIS_GENERATION
-from syntec_lad.plan_lint import lint_change, lint_plan, render_plan_lint
+from syntec_lad.plan_lint import (
+    lint_change,
+    lint_plan,
+    normalize_plan,
+    plan_usage,
+    render_plan_lint,
+)
 
 
 def _collect_io(node, found: set[str]) -> None:
@@ -44,6 +50,190 @@ def _rules(result: dict) -> list[str]:
 
 
 class PlanLintTests(unittest.TestCase):
+    def test_series_gate_is_not_merged_or_reordered(self) -> None:
+        gate = {
+            "gate": {
+                "op": "TIM",
+                "timer": "TM001",
+                "unit": "100ms",
+                "preset": "#00010",
+            }
+        }
+        plan = _plan(
+            [
+                {
+                    "condition": {"all": [{"contact": "I000"}, gate]},
+                    "actions": [_out("O001")],
+                },
+                {
+                    "condition": {"all": [gate, {"contact": "I000"}]},
+                    "actions": [_out("O002")],
+                },
+            ]
+        )
+        normalized, merges = normalize_plan(plan)
+        self.assertEqual(merges, [])
+        self.assertEqual(len(normalized["programs"][0]["networks"]), 2)
+        rules = _rules(lint_plan(plan))
+        self.assertIn("gate_condition_not_mergeable", rules)
+
+    def test_series_gate_reports_width_error(self) -> None:
+        compare = {
+            "compare": {"relation": "=", "value": "R0001", "other": "#00001"}
+        }
+        plan = _plan(
+            [
+                {
+                    "condition": {
+                        "all": [
+                            {
+                                "gate": {
+                                    "op": "TIM",
+                                    "timer": "TM002",
+                                    "unit": "100ms",
+                                    "preset": "#00010",
+                                }
+                            },
+                            *[compare for _ in range(4)],
+                        ]
+                    },
+                    "actions": [{"op": "MOV", "src": "#1", "dst": "R0100"}],
+                }
+            ]
+        )
+        result = lint_plan(plan)
+        self.assertFalse(result["ok"])
+        self.assertIn("gate_condition_too_wide", _rules(result))
+
+    def test_gate_rejects_move_and_arithmetic(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "I000"},
+                                {"gate": {"op": "MOV", "src": "#1", "dst": "R0100"}},
+                            ]
+                        },
+                        "actions": [_out("O003")],
+                    }
+                ]
+            )
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("gate_action_not_allowed", _rules(result))
+
+    def test_gate_usage_counts_timer_write(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "condition": {
+                        "all": [
+                            {"contact": "I000"},
+                            {
+                                "gate": {
+                                    "op": "TIM",
+                                    "timer": "TM003",
+                                    "unit": "1s",
+                                    "preset": "#00005",
+                                }
+                            },
+                        ]
+                    },
+                    "actions": [_out("O003")],
+                }
+            ]
+        )
+        usage = plan_usage(plan)
+        self.assertEqual(usage["TM3"]["writes"], 1)
+        self.assertEqual(usage["TM3"]["reads"], 0)
+
+    def test_multiple_gate_actions_are_reported_as_parallel(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {"contact": "I000"},
+                        "actions": [
+                            {
+                                "op": "TIM",
+                                "timer": "TM004",
+                                "unit": "100ms",
+                                "preset": "#00010",
+                            },
+                            {"op": "CNTUP", "counter": "CT002", "preset": "#00005"},
+                        ],
+                    }
+                ]
+            )
+        )
+        self.assertIn("series_gate_in_actions", _rules(result))
+
+    def test_same_action_split_networks_are_reported(self) -> None:
+        action = {"op": "MOV", "src": "R6010", "dst": "R6011"}
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [{"contact": "A381"}, {"contact": "A370"}]
+                        },
+                        "actions": [action],
+                    },
+                    {
+                        "condition": {
+                            "all": [{"contact": "A381"}, {"contact": "A365"}]
+                        },
+                        "actions": [action],
+                    },
+                ]
+            )
+        )
+        self.assertIn("same_action_split_network", _rules(result))
+
+    def test_same_action_with_any_trigger_is_not_reported(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "A381"},
+                                {
+                                    "any": [
+                                        {"contact": "A370"},
+                                        {"contact": "A365"},
+                                    ]
+                                },
+                            ]
+                        },
+                        "actions": [
+                            {"op": "MOV", "src": "R6010", "dst": "R6011"}
+                        ],
+                    }
+                ]
+            )
+        )
+        self.assertNotIn("same_action_split_network", _rules(result))
+
+    def test_different_actions_are_not_reported_as_split(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {"contact": "I000"},
+                        "actions": [_out("O001")],
+                    },
+                    {
+                        "condition": {"contact": "I001"},
+                        "actions": [_out("O002")],
+                    },
+                ]
+            )
+        )
+        self.assertNotIn("same_action_split_network", _rules(result))
+
     def test_different_conditions_pass(self) -> None:
         result = lint_plan(
             _plan(
@@ -428,6 +618,28 @@ class ResourceChangeTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"])
         self.assertEqual(result["issues"], [])
+
+    def test_change_reports_same_action_split_networks(self) -> None:
+        action = {"op": "MOV", "src": "R6010", "dst": "R6011"}
+        result = lint_change(
+            self._change(
+                [
+                    {
+                        "condition": {
+                            "all": [{"contact": "A381"}, {"contact": "A370"}]
+                        },
+                        "actions": [action],
+                    },
+                    {
+                        "condition": {
+                            "all": [{"contact": "A381"}, {"contact": "A365"}]
+                        },
+                        "actions": [action],
+                    },
+                ]
+            )
+        )
+        self.assertIn("same_action_split_network", _rules(result))
 
     def test_render_handles_change_document(self) -> None:
         text = render_plan_lint(lint_change(self._change([])))

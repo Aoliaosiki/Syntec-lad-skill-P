@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from .compiler import _condition_dnf, _parse_condition_node
+from .compiler import GATE_OPS, _condition_dnf, _parse_condition_node
 from .edition import AXIS_GENERATION
 from .errors import LadError
 from .registers import (
@@ -35,6 +35,7 @@ DATA_ACTIONS = {"MOV", "ADD", "SUB", "MUL", "DIV", "AND", "OR", "XOR"}
 TIMER_ACTIONS = {"TIM"}
 COUNTER_ACTIONS = {"CNTUP", "CNTDOWN", "CNTRESET", "CNTRINGUP", "CNTRINGDOWN"}
 AXIS_ACTIONS = {"AXMOVE", "AXRUN", "AXSTOP"}
+SPLIT_HINT_ACTIONS = {"OUT", "OUTI", "SET", "RST", "MOV", "TIM"} | COUNTER_ACTIONS
 WAIT_M_CODES = {3, 4, 5, 6, 19, 50, 51, 52, 53}
 ADDR_TOKEN_RE = re.compile(r"@?\b(I|O|A|C|S|TM|CT)(\d{1,4})(?:\.(\d{1,2}))?\b")
 REG_TOKEN_RE = re.compile(r"@?\bR(\d{1,5})(?:\.(\d{1,2}))?\b")
@@ -227,6 +228,273 @@ def _touch(
         entry["networks"].append(network)
 
 
+def _touch_action(
+    usage: dict[str, dict[str, Any]],
+    action: dict[str, Any],
+    *,
+    program: str,
+    network: str,
+) -> None:
+    op = str(action.get("op") or "").upper()
+    if op in COIL_ACTIONS:
+        _touch(
+            usage,
+            action.get("operand"),
+            write=True,
+            program=program,
+            network=network,
+        )
+    elif op in TIMER_ACTIONS:
+        _touch(
+            usage,
+            action.get("timer"),
+            write=True,
+            program=program,
+            network=network,
+        )
+        _touch(
+            usage,
+            action.get("preset"),
+            write=False,
+            program=program,
+            network=network,
+        )
+    elif op in COUNTER_ACTIONS:
+        _touch(
+            usage,
+            action.get("counter"),
+            write=True,
+            program=program,
+            network=network,
+        )
+        _touch(
+            usage,
+            action.get("preset"),
+            write=False,
+            program=program,
+            network=network,
+        )
+    elif op in DATA_ACTIONS:
+        _touch(
+            usage,
+            action.get("src"),
+            write=False,
+            program=program,
+            network=network,
+        )
+        _touch(
+            usage,
+            action.get("dst"),
+            write=True,
+            program=program,
+            network=network,
+        )
+    elif op == "AXMOVE":
+        data = _normalize(action.get("data"))
+        if data and "." not in data:
+            base = int(data[1:])
+            for offset in range(4):
+                _touch(
+                    usage,
+                    f"R{base + offset:04d}",
+                    write=False,
+                    program=program,
+                    network=network,
+                )
+    elif op == "AXRUN":
+        _touch(
+            usage,
+            action.get("program"),
+            write=False,
+            program=program,
+            network=network,
+        )
+
+
+def _condition_has_gate(condition: Any) -> bool:
+    if not isinstance(condition, dict):
+        return False
+    if isinstance(condition.get("gate"), dict):
+        return True
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list) and any(
+            _condition_has_gate(child) for child in children
+        ):
+            return True
+    return False
+
+
+def _condition_gate_ops(condition: Any) -> list[str]:
+    """Return every ``condition.gate.op`` without validating the plan."""
+
+    if not isinstance(condition, dict):
+        return []
+    found: list[str] = []
+    gate = condition.get("gate")
+    if isinstance(gate, dict):
+        found.append(str(gate.get("op") or "").upper())
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list):
+            for child in children:
+                found.extend(_condition_gate_ops(child))
+    return found
+
+
+def _collect_condition_usage(
+    condition: Any,
+    usage: dict[str, dict[str, Any]],
+    *,
+    program: str,
+    network: str,
+) -> None:
+    if not isinstance(condition, dict):
+        return
+    contact = _normalize(condition.get("contact"))
+    if contact:
+        _touch(
+            usage,
+            contact,
+            write=False,
+            program=program,
+            network=network,
+        )
+    compare = condition.get("compare")
+    if isinstance(compare, dict):
+        for key in ("value", "other"):
+            _touch(
+                usage,
+                compare.get(key),
+                write=False,
+                program=program,
+                network=network,
+            )
+    gate = condition.get("gate")
+    if isinstance(gate, dict):
+        _touch_action(usage, gate, program=program, network=network)
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list):
+            for child in children:
+                _collect_condition_usage(
+                    child,
+                    usage,
+                    program=program,
+                    network=network,
+                )
+
+
+def _value_key(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    text = str(raw).strip().upper().replace(" ", "")
+    return _normalize(text) or text
+
+
+_TIMER_UNIT_ALIASES = {
+    "0.001s": "1ms",
+    "0.01s": "10ms",
+    "0.1s": "100ms",
+    "1000ms": "1s",
+    "1.0s": "1s",
+}
+
+
+def _single_action_signature(network: dict[str, Any]) -> tuple[Any, ...] | None:
+    """Identify one action that can be shared by two trigger conditions.
+
+    PLS/PLF are excluded: merging two edge-triggered pulses into one OR gate
+    changes the pulse behavior.  Flow/axis actions are excluded for the same
+    reason they cannot share an action bus.
+    """
+
+    actions = network.get("actions")
+    if not isinstance(actions, list) or len(actions) != 1:
+        return None
+    action = actions[0]
+    if not isinstance(action, dict):
+        return None
+    op = str(action.get("op") or "").upper()
+    if op not in SPLIT_HINT_ACTIONS:
+        return None
+    if op in {"OUT", "OUTI", "SET", "RST"}:
+        operand = _value_key(action.get("operand"))
+        return (op, operand) if operand else None
+    if op == "MOV":
+        src = _value_key(action.get("src"))
+        dst = _value_key(action.get("dst"))
+        return (op, src, dst) if src and dst else None
+    if op == "TIM":
+        timer = _value_key(action.get("timer"))
+        preset = _value_key(action.get("preset"))
+        unit = str(action.get("unit") or "100ms").lower().replace(" ", "")
+        unit = _TIMER_UNIT_ALIASES.get(unit, unit)
+        return (op, timer, unit, preset) if timer else None
+    counter = _value_key(action.get("counter"))
+    preset = _value_key(action.get("preset"))
+    return (op, counter, preset) if counter else None
+
+
+def _same_action_split_issues(
+    networks: list[Any],
+    program: str,
+) -> list[dict[str, Any]]:
+    """Warn when two adjacent networks drive the same action separately.
+
+    ``A381 & A370 -> MOV R6010 R6011`` plus ``A381 & A365 -> MOV R6010 R6011``
+    is logically the same trigger set as one network with ``any``, but draws
+    the common prefix twice.  Gate conditions are skipped because their
+    execution order must not be folded into an OR.
+    """
+
+    issues: list[dict[str, Any]] = []
+    previous: tuple[str, tuple[Any, ...], Any] | None = None
+    for index, network in enumerate(networks, start=1):
+        if not isinstance(network, dict):
+            previous = None
+            continue
+        network_id = f"N{index:04d}"
+        signature = _single_action_signature(network)
+        if signature is None:
+            previous = None
+            continue
+        if previous is not None:
+            previous_id, previous_signature, previous_condition = previous
+            if (
+                signature == previous_signature
+                and not _condition_has_gate(previous_condition)
+                and not _condition_has_gate(network.get("condition"))
+            ):
+                try:
+                    equivalent = condition_signature(
+                        previous_condition
+                    ) == condition_signature(network.get("condition"))
+                except LadError:
+                    equivalent = False
+                if not equivalent:
+                    op = str(signature[0])
+                    operands = " ".join(
+                        str(value) for value in signature[1:] if value
+                    )
+                    label = f"{op} {operands}".strip()
+                    issues.append(
+                        _issue(
+                            "same_action_split_network",
+                            "warning",
+                            f"{previous_id} 与 {network_id} 驱动同一个动作 "
+                            f"{label}，但条件不同、被拆成两条 network。"
+                            "若这是同一动作的两个触发源，应写进一条 network 的 "
+                            "any：公共前缀只画一次，例如 "
+                            "A381 & (A370 | A365) → MOV ...；不要拆成两行。",
+                            program=program,
+                            networks=[previous_id, network_id],
+                        )
+                    )
+        previous = (network_id, signature, network.get("condition"))
+    return issues
+
+
 def _collect_networks(
     networks: Any,
     program: str,
@@ -238,48 +506,24 @@ def _collect_networks(
         if not isinstance(network, dict):
             continue
         network_id = f"N{index:04d}"
-        found: set[str] = set()
-        _walk_condition(network.get("condition"), found)
-        for address in found:
-            _touch(usage, address, write=False, program=program, network=network_id)
+        _collect_condition_usage(
+            network.get("condition"),
+            usage,
+            program=program,
+            network=network_id,
+        )
         actions = network.get("actions")
         if not isinstance(actions, list):
             continue
         for action in actions:
             if not isinstance(action, dict):
                 continue
-            op = str(action.get("op") or "").upper()
-            if op in COIL_ACTIONS:
-                _touch(usage, action.get("operand"), write=True, program=program, network=network_id)
-            elif op in TIMER_ACTIONS:
-                _touch(usage, action.get("timer"), write=True, program=program, network=network_id)
-                _touch(usage, action.get("preset"), write=False, program=program, network=network_id)
-            elif op in COUNTER_ACTIONS:
-                _touch(usage, action.get("counter"), write=True, program=program, network=network_id)
-                _touch(usage, action.get("preset"), write=False, program=program, network=network_id)
-            elif op in DATA_ACTIONS:
-                _touch(usage, action.get("src"), write=False, program=program, network=network_id)
-                _touch(usage, action.get("dst"), write=True, program=program, network=network_id)
-            elif op == "AXMOVE":
-                data = _normalize(action.get("data"))
-                if data and "." not in data:
-                    base = int(data[1:])
-                    for offset in range(4):
-                        _touch(
-                            usage,
-                            f"R{base + offset:04d}",
-                            write=False,
-                            program=program,
-                            network=network_id,
-                        )
-            elif op == "AXRUN":
-                _touch(
-                    usage,
-                    action.get("program"),
-                    write=False,
-                    program=program,
-                    network=network_id,
-                )
+            _touch_action(
+                usage,
+                action,
+                program=program,
+                network=network_id,
+            )
 
 
 def _program_title_issues(programs: list[Any]) -> list[dict[str, Any]]:
@@ -955,17 +1199,26 @@ def lint_change(
     *,
     source_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Axis and resource checks for a change document (no merge audit)."""
+    """Axis, resource, and same-action style checks for a change document."""
 
     issues = _axis_issues(change) + _resource_issues(
         change,
         change_usage(change),
         require_declaration=False,
     )
+    operations = change.get("operations")
+    if isinstance(operations, list):
+        for index, operation in enumerate(operations, start=1):
+            if not isinstance(operation, dict):
+                continue
+            networks = operation.get("networks")
+            if isinstance(networks, list):
+                issues.extend(
+                    _same_action_split_issues(networks, f"OP{index}")
+                )
     counts = {"error": 0, "warning": 0, "info": 0}
     for item in issues:
         counts[item["severity"]] = counts.get(item["severity"], 0) + 1
-    operations = change.get("operations")
     return {
         "schema": PLAN_LINT_SCHEMA,
         "source": {
@@ -1313,6 +1566,8 @@ def normalize_plan(
     MLCEdit draws when the user merges the two rungs.  Flow actions and
     conditions wider than the shared action bus stay separate: merging them
     would either duplicate the condition or push the action off its column.
+    Conditions containing ``condition.gate`` also stay separate: gates have
+    execution order and must not be reordered or duplicated by a merge.
     """
 
     merges: list[dict[str, Any]] = []
@@ -1348,6 +1603,8 @@ def normalize_plan(
                     previous_signature == signature
                     and not _has_flow_action(previous)
                     and not _has_flow_action(network)
+                    and not _condition_has_gate(previous.get("condition"))
+                    and not _condition_has_gate(network.get("condition"))
                     and previous_widths
                     and widths
                 ):
@@ -1416,6 +1673,7 @@ def lint_plan(
                 set[int],
                 int,
                 bool,
+                bool,
             ]
             | None
         ) = None
@@ -1424,6 +1682,29 @@ def lint_plan(
                 continue
             network_id = f"N{index:04d}"
             widths = _network_widths(network)
+
+            unsupported_gates = [
+                op
+                for op in _condition_gate_ops(network.get("condition"))
+                if op not in GATE_OPS
+            ]
+            if unsupported_gates:
+                issues.append(
+                    _issue(
+                        "gate_action_not_allowed",
+                        "error",
+                        f"{network_id} 的 condition.gate 含不支持的指令 "
+                        f"（{', '.join(unsupported_gates)}）。MOV、算术和逻辑"
+                        "运算是输出指令，不是布尔条件，必须放在 actions 的最右侧；"
+                        "只有 TIM/CT 可以串在条件中间。若原行是 "
+                        "MOV → TIM → OUT，请拆成两条同条件 network："
+                        "一条 actions 写 MOV，另一条用 TIM gate 驱动 OUT",
+                        program=program_name,
+                        networks=[network_id],
+                    )
+                )
+                previous = None
+                continue
 
             try:
                 signature = condition_signature(network.get("condition"))
@@ -1441,8 +1722,33 @@ def lint_plan(
                 previous = None
                 continue
 
+            actions = network.get("actions")
+            gate_actions = (
+                [
+                    str(action.get("op", "")).upper()
+                    for action in actions
+                    if isinstance(action, dict)
+                ]
+                if isinstance(actions, list)
+                else []
+            )
+            gate_ops = [op for op in gate_actions if op in GATE_OPS]
+            if len(gate_ops) >= 2:
+                issues.append(
+                    _issue(
+                        "series_gate_in_actions",
+                        "info",
+                        f"{network_id} 的 actions 含多个功能块动作"
+                        f"（{', '.join(gate_ops)}），它们会被画成并联输出；"
+                        "若要串联，把前一个功能块写进 condition.gate",
+                        program=program_name,
+                        networks=[network_id],
+                    )
+                )
+
+            has_gate = _condition_has_gate(network.get("condition"))
             action_start = 8 if 2 in widths else 9
-            if len(widths) > 1 and condition_width > action_start:
+            if len(widths) > 1 and condition_width > action_start and not has_gate:
                 issues.append(
                     _issue(
                         "mixed_action_too_wide",
@@ -1455,6 +1761,19 @@ def lint_plan(
                         networks=[network_id],
                     )
                 )
+            if has_gate and condition_width > action_start:
+                issues.append(
+                    _issue(
+                        "gate_condition_too_wide",
+                        "error",
+                        f"{network_id} 的条件含串联功能块，宽 {condition_width} 列，"
+                        f"超过第 {action_start} 列的动作起点。功能块不能展开复制；"
+                        "缩短串联条件，或改用 TIM/CT 触点（LDT/LDTI/LDC/LDCI）"
+                        "在功能块之后拆成独立 network",
+                        program=program_name,
+                        networks=[network_id],
+                    )
+                )
 
             if previous is not None:
                 (
@@ -1463,8 +1782,30 @@ def lint_plan(
                     previous_widths,
                     previous_width,
                     previous_flow,
+                    previous_gate,
                 ) = previous
                 if signature == previous_signature and widths and previous_widths:
+                    if previous_gate or has_gate:
+                        issues.append(
+                            _issue(
+                                "gate_condition_not_mergeable",
+                                "info",
+                                f"{previous_id} 与 {network_id} 条件逻辑等价，"
+                                "但含串联功能块（condition.gate）；功能块有执行"
+                                "顺序，不能合并或重排，保持独立 network",
+                                program=program_name,
+                                networks=[previous_id, network_id],
+                            )
+                        )
+                        previous = (
+                            network_id,
+                            signature,
+                            widths,
+                            condition_width,
+                            _has_flow_action(network),
+                            has_gate,
+                        )
+                        continue
                     if previous_flow or _has_flow_action(network):
                         issues.append(
                             _issue(
@@ -1483,6 +1824,7 @@ def lint_plan(
                             widths,
                             condition_width,
                             _has_flow_action(network),
+                            has_gate,
                         )
                         continue
                     action_start = (
@@ -1525,7 +1867,10 @@ def lint_plan(
                 widths,
                 condition_width,
                 _has_flow_action(network),
+                has_gate,
             )
+
+        issues.extend(_same_action_split_issues(networks, program_name))
 
     usage = plan_usage(plan)
     issues.extend(_axis_issues(plan))

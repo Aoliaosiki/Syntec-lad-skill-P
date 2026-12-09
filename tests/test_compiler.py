@@ -156,6 +156,223 @@ class CompilerTests(unittest.TestCase):
         with self.assertRaises(LadUnsupportedError):
             compile_plan(plan_with({"all": contacts}, [{"op": "OUT", "operand": "O000"}]))
 
+    def test_series_gate_timer_before_contact_and_coil(self) -> None:
+        plan = plan_with(
+            {
+                "all": [
+                    {"contact": "I000"},
+                    {
+                        "gate": {
+                            "op": "TIM",
+                            "timer": "TM001",
+                            "unit": "100ms",
+                            "preset": "#00010",
+                        }
+                    },
+                    {"contact": "I001", "normally": "closed"},
+                ]
+            },
+            [{"op": "OUT", "operand": "O010"}],
+        )
+        document = compile_plan(plan)
+        row = inspect_document(document)["rows"][0]
+        cells = [
+            (cell["column"], cell["mnemonic"])
+            for cell in row["cells"]
+            if cell["opcode"] not in (0x00, 0x0D)
+        ]
+        self.assertEqual(
+            cells,
+            [(0, "LD"), (1, "TIM"), (3, "LDI"), (9, "OUT")],
+        )
+        self._native(plan)
+
+    def test_same_action_uses_any_with_shared_prefix(self) -> None:
+        plan = plan_with(
+            {
+                "all": [
+                    {"contact": "A381"},
+                    {
+                        "any": [
+                            {"contact": "A370"},
+                            {"contact": "A365"},
+                        ]
+                    },
+                ]
+            },
+            [{"op": "MOV", "src": "R6010", "dst": "R6011"}],
+        )
+        document = compile_plan(plan)
+        rows = inspect_document(document)["rows"]
+        top = [
+            (cell["column"], cell["mnemonic"], cell.get("value", ""))
+            for cell in rows[0]["cells"]
+            if cell["opcode"] not in (0x00, 0x0D)
+        ]
+        bottom = [
+            (cell["column"], cell["mnemonic"], cell.get("value", ""))
+            for cell in rows[1]["cells"]
+            if cell["opcode"] not in (0x00, 0x0D)
+        ]
+        self.assertEqual(
+            top,
+            [(0, "LD", "A381"), (1, "LD", "A370"), (8, "MOV", "R6010 R6011")],
+        )
+        self.assertEqual(bottom, [(1, "LD", "A365")])
+        self._native(plan)
+
+    def test_series_gate_timer_drives_rightmost_move(self) -> None:
+        plan = plan_with(
+            {
+                "all": [
+                    {"contact": "I000"},
+                    {
+                        "gate": {
+                            "op": "TIM",
+                            "timer": "TM005",
+                            "unit": "100ms",
+                            "preset": "#00010",
+                        }
+                    },
+                ]
+            },
+            [{"op": "MOV", "src": "#00001", "dst": "R0810"}],
+        )
+        document = compile_plan(plan)
+        row = inspect_document(document)["rows"][0]
+        cells = [
+            (cell["column"], cell["mnemonic"])
+            for cell in row["cells"]
+            if cell["opcode"] not in (0x00, 0x0D)
+        ]
+        self.assertEqual(
+            cells,
+            [
+                (0, "LD"),
+                (1, "TIM"),
+                (8, "MOV"),
+            ],
+        )
+        self._native(plan)
+
+    def test_series_gate_rejects_move_and_arithmetic(self) -> None:
+        with self.assertRaises(LadValidationError):
+            compile_plan(
+                plan_with(
+                    {
+                        "all": [
+                            {"contact": "I000"},
+                            {"gate": {"op": "MOV", "src": "#1", "dst": "R0100"}},
+                        ]
+                    },
+                    [{"op": "OUT", "operand": "O010"}],
+                )
+            )
+        with self.assertRaises(LadValidationError):
+            compile_plan(
+                plan_with(
+                    {
+                        "all": [
+                            {"contact": "I000"},
+                            {"gate": {"op": "ADD", "src": "#1", "dst": "R0100"}},
+                        ]
+                    },
+                    [{"op": "OUT", "operand": "O010"}],
+                )
+            )
+
+    def test_series_gate_inside_parallel_branch(self) -> None:
+        plan = plan_with(
+            {
+                "any": [
+                    {
+                        "all": [
+                            {"contact": "I000"},
+                            {
+                                "gate": {
+                                    "op": "TIM",
+                                    "timer": "TM002",
+                                    "unit": "1s",
+                                    "preset": "#00002",
+                                }
+                            },
+                        ]
+                    },
+                    {"contact": "I001"},
+                ]
+            },
+            [{"op": "OUT", "operand": "O011"}],
+        )
+        document = compile_plan(plan)
+        rows = inspect_document(document)["rows"]
+        top = [
+            (cell["column"], cell["mnemonic"])
+            for cell in rows[0]["cells"]
+            if cell["opcode"] not in (0x00, 0x0D)
+        ]
+        self.assertIn((1, "TIM"), top)
+        self._native(plan)
+
+    def test_series_gate_rejects_expanded_layout(self) -> None:
+        plan = {
+            "schema": "syntec-lad-plan/v1",
+            "programs": [
+                {
+                    "name": "MAIN",
+                    "networks": [
+                        {
+                            "layout": "expanded",
+                            "condition": {
+                                "all": [
+                                    {"contact": "I000"},
+                                    {
+                                        "gate": {
+                                            "op": "TIM",
+                                            "timer": "TM003",
+                                            "unit": "100ms",
+                                            "preset": "#00010",
+                                        }
+                                    },
+                                ]
+                            },
+                            "actions": [{"op": "OUT", "operand": "O012"}],
+                        }
+                    ],
+                }
+            ],
+        }
+        with self.assertRaises(LadUnsupportedError):
+            compile_plan(plan)
+
+    def test_series_gate_rejects_coil_and_wide_chain(self) -> None:
+        with self.assertRaises(LadValidationError):
+            compile_plan(
+                plan_with(
+                    {"all": [{"gate": {"op": "OUT", "operand": "O000"}}]},
+                    [{"op": "OUT", "operand": "O001"}],
+                )
+            )
+        compare = {
+            "compare": {"relation": "=", "value": "R0001", "other": "#00001"}
+        }
+        condition = {
+            "all": [
+                {
+                    "gate": {
+                        "op": "TIM",
+                        "timer": "TM004",
+                        "unit": "100ms",
+                        "preset": "#00010",
+                    }
+                },
+                *[compare for _ in range(4)],
+            ]
+        }
+        with self.assertRaises(LadUnsupportedError):
+            compile_plan(
+                plan_with(condition, [{"op": "MOV", "src": "#1", "dst": "R0100"}])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

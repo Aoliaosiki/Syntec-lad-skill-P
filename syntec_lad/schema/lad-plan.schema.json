@@ -278,6 +278,82 @@
               "const": true
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "gate"
+          ],
+          "additionalProperties": false,
+          "description": "A timer or counter placed in series. The block is driven by the upstream condition and gates everything to its right until it finishes; it is not a parallel output and cannot be expanded into multiple DNF rows. MOV, arithmetic and logic blocks are output instructions and belong in actions, not here.",
+          "properties": {
+            "gate": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "op",
+                    "timer",
+                    "preset"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "op": {
+                      "const": "TIM"
+                    },
+                    "timer": {
+                      "type": "string",
+                      "pattern": "^TM[0-9]{3}$"
+                    },
+                    "unit": {
+                      "enum": [
+                        "1ms",
+                        "10ms",
+                        "100ms",
+                        "1s",
+                        "0.001s",
+                        "0.01s",
+                        "0.1s",
+                        "1000ms"
+                      ]
+                    },
+                    "preset": {
+                      "type": "string",
+                      "pattern": "^(@?R[0-9]{4,5}|#[+-]?[0-9]{1,6})$"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "op",
+                    "counter"
+                  ],
+                  "description": "CNTRESET accepts no preset or only #0. Other counter actions require a preset.",
+                  "additionalProperties": false,
+                  "properties": {
+                    "op": {
+                      "enum": [
+                        "CNTUP",
+                        "CNTDOWN",
+                        "CNTRESET",
+                        "CNTRINGUP",
+                        "CNTRINGDOWN"
+                      ]
+                    },
+                    "counter": {
+                      "type": "string",
+                      "pattern": "^CT[0-9]{3}$"
+                    },
+                    "preset": {
+                      "type": "string",
+                      "pattern": "^(@?R[0-9]{4,5}|#[+-]?[0-9]{1,6})$"
+                    }
+                  }
+                }
+              ]
+            }
+          }
         }
       ]
     },

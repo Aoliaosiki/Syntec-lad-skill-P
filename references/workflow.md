@@ -104,10 +104,17 @@ python .\tools\lad_parser.py .\source.lad --no-write
   `JMP`/`JSR`/`MSG` 不能与其它动作共用母线，`plan-lint` 会报
   `flow_action_not_mergeable`。
 - `build` 默认执行同一套等价判断，把可合并的相邻 network 自动并成一个，
-  并打印 `normalized: merged N adjacent network(s)`。`--no-normalize` 关闭
-  自动合并；`--strict` 把所有 warning 也当作阻断。
-- 只有部分条件相同时，不要擅自新增中间继电器；保持多个 network，或使用
-  用户确认过的 A 区中间标志。
+  并打印 `normalized: merged N adjacent network(s)`；含 `condition.gate`
+  的网络有执行顺序，不参与自动合并。`--no-normalize` 关闭自动合并；
+  `--strict` 把所有 warning 也当作阻断。
+- 同一个动作由多个条件触发时，不要拆成多条 network；写进一条 network 的
+  `any`，公共前缀只画一次。例如
+  `A381 ∧ (A370 ∨ A365) → MOV R6010 R6011`：
+  `{"all": [{"contact": "A381"}, {"any": [{"contact": "A370"},
+  {"contact": "A365"}]}]}`。相邻两条 network 驱动同一动作但条件不同，
+  `plan-lint` 会报 `same_action_split_network`。
+- 不同动作只是共用前缀时，不要硬拼成一条 network，也不要擅自新增中间
+  继电器；保持多个 network，或使用用户确认过的 A 区中间标志。
 
 两种模式逻辑等价；`auto` 的回落顺序是树形布局 → 笛卡尔积因式分解 →
 `expanded`。
@@ -120,6 +127,14 @@ python .\tools\lad_parser.py .\source.lad --no-write
 - `{"any": [condition, ...]}`：并联
 - `{"always": true}`：无条件
 - `{"compare": {"relation": "=", "value": "R0001", "other": "#00005"}}`
+- `{"gate": {"op": "TIM", "timer": "TM010", "unit": "100ms", "preset": "#00050"}}`：
+  串联在通路中间的计时器/计数器。只支持 `TIM` 和 `CNT*`。
+  功能块由左侧条件驱动，定时/计数完成时才导通右侧负载。
+  例：`A180 ∧ ¬I022 ∧ TIM TM100 ∧ ¬S032 ∧ ¬C036 → OUT R0045.08`。
+  `MOV`、`ADD/SUB/MUL/DIV/AND/OR/XOR` 是输出指令，必须放在 `actions`
+  的最右侧，不能写进 `gate`。
+  `gate` 有执行顺序：不展开、不复制、不自动合并；放不下时直接报
+  `gate_condition_too_wide`，只能在 `LDT/LDTI/LDC/LDCI` 触点处拆 network。
 
 支持的普通动作：
 
@@ -129,6 +144,12 @@ python .\tools\lad_parser.py .\source.lad --no-write
   `preset`
 - 流程：`JMP`、`JSR`、`MSG`
 - 数据：`MOV`、`ADD`、`SUB`、`MUL`、`DIV`、`AND`、`OR`、`XOR`
+
+
+`actions` 里的多个动作是**并联输出**，共用左侧条件。计时器/计数器要
+驱动右侧线圈或数据指令时，写进 `condition.gate`；`MOV`、算术和逻辑块
+始终作为最右侧的末端输出。若遇到历史写法 `MOV → TIM → OUT`，拆成两条
+同条件 network：一条 `actions` 写 `MOV`，另一条用 `TIM` gate 驱动 `OUT`。
 
 `LAB`、`RTS`、`END` 由程序结构生成，不应作为普通动作手工拼接。`JMP` 和
 `JSR` 的目标必须是已声明的普通子程序名；不调用 `MAIN` 或未声明的局部

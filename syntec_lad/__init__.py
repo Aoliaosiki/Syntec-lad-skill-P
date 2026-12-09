@@ -48,7 +48,7 @@ from .remap import (
     remap_variable_comments,
 )
 
-__version__ = "0.3.10p"
+__version__ = "0.3.11"
 
 __all__ = [
     "CHANGE_SCHEMA",

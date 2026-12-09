@@ -4,7 +4,7 @@ import os
 import unittest
 from pathlib import Path
 
-from syntec_lad.compiler import compile_networks
+from syntec_lad.compiler import compile_networks, compile_plan
 from syntec_lad.errors import LadPatchError
 from syntec_lad.inspection import inspect_document
 from syntec_lad.model import LadDocument
@@ -88,6 +88,76 @@ class PatchTests(unittest.TestCase):
             len(result.records),
             len(self.document.records) + offset,
         )
+        try:
+            find_lad_dll()
+        except Exception as exc:
+            self.skipTest(f"native LadDLL unavailable: {exc}")
+        validate_document(result)
+
+    def test_replace_inline_gate_row_drops_timer_gate(self) -> None:
+        timer_gate = {
+            "gate": {
+                "op": "TIM",
+                "timer": "TM100",
+                "unit": "100ms",
+                "preset": "#00050",
+            }
+        }
+        original = {
+            "condition": {
+                "all": [
+                    {"contact": "A180"},
+                    {"contact": "I022", "normally": "closed"},
+                    timer_gate,
+                    {"contact": "S032", "normally": "closed"},
+                    {"contact": "C036", "normally": "closed"},
+                ]
+            },
+            "actions": [{"op": "OUT", "operand": "R0045.08"}],
+        }
+        document = compile_plan(
+            {
+                "schema": "syntec-lad-plan/v1",
+                "programs": [{"name": "MAIN", "networks": [original]}],
+            }
+        )
+        candidate = inspect_document(document)["network_candidates"][0]
+        replacement = {
+            "condition": {
+                "all": [
+                    {"contact": "A180"},
+                    {"contact": "I022", "normally": "closed"},
+                    {"contact": "S032", "normally": "closed"},
+                    {"contact": "C036", "normally": "closed"},
+                ]
+            },
+            "actions": [{"op": "OUT", "operand": "R0045.08"}],
+        }
+        result = apply_change_plan(
+            document,
+            {
+                "schema": CHANGE_SCHEMA,
+                "base_sha256": document.sha256,
+                "operations": [
+                    {
+                        "op": "replace",
+                        "record_start": candidate["record_start"],
+                        "record_end": candidate["record_end"],
+                        "expected_sha256": candidate["sha256"],
+                        "networks": [replacement],
+                    }
+                ],
+            },
+        )
+        rows = inspect_document(result)["rows"]
+        mnemonics = [
+            cell["mnemonic"]
+            for row in rows
+            for cell in row["cells"]
+            if cell["opcode"] not in (0x00, 0x0D)
+        ]
+        self.assertNotIn("TIM", mnemonics)
+        self.assertIn("OUT", mnemonics)
         try:
             find_lad_dll()
         except Exception as exc:

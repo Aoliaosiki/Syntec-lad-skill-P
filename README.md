@@ -1,6 +1,6 @@
-# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.10p）
+# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.11）
 
-[![Version](https://img.shields.io/badge/version-0.3.10p-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.11-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-green)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](README.md)
 
@@ -8,6 +8,8 @@
 
 - 直接读写原生 `.lad` 记录，不依赖编辑器 GUI。
 - 用审阅过的 JSON 计划生成新梯形图，或用哈希锁定的变更修补现有文件。
+- 行内功能块（`condition.gate`）：`TIM`/`CNT*` 可以串在触点之间；
+  `MOV`/算术/逻辑是输出指令，固定放在 `actions` 的最右侧。
 - 批量重映射 PLC 位地址，避免级联误替换。
 - 调用原厂 32 位 `LadDLL.dll` 做原生语法校验。
 - 内置新代 PLC 工程知识库：8 类元件、C/S/R 地址表、R 分区与权限/保持/
@@ -15,7 +17,7 @@
   以及润滑/液压/排屑/刀库写法库、`S29/R1/C38` 标准 M 码握手。
 
 > **本仓库是 [`LipsLee/syntec-lad-skill`](https://github.com/LipsLee/syntec-lad-skill) v0.2.2 的优化版。**
-> 当前版本：`0.3.10p`（正式版），仓库：
+> 当前版本：`0.3.11`（正式版），仓库：
 > [`Aoliaosiki/Syntec-lad-skill-P`](https://github.com/Aoliaosiki/Syntec-lad-skill-P)。
 > 本工具不会点击 LadEditor 界面，不会上传 CNC，也不会直接修改控制器。
 
@@ -675,14 +677,28 @@ LadEditor 程序树显示的是 `comment` 第一行，后面的 `(1)`、`(9)` �
 {"any": [{"contact": "I000"}, {"contact": "I001"}]}
 {"always": true}
 {"compare": {"relation": "=", "value": "R0001", "other": "#00005"}}
+{"gate": {"op": "TIM", "timer": "TM010", "unit": "100ms", "preset": "#00050"}}
 ```
 
 - `all` 是串联，`any` 是并联，可任意嵌套。
 - `contact` 支持 `I/O/A/C/S/R.x/TM/CT`。
 - `compare` 关系支持 `>`、`<`、`=`，值支持寄存器或常数。
 - `always` 只接受 `true`。
+- `gate` 只接受 `TIM` 和 `CNT*`。它们由左侧条件驱动，完成时才导通右侧负载。
+  例如 `A180 ∧ ¬I022 ∧ TIM TM100 ∧ ¬S032 ∧ ¬C036 → OUT R0045.08`
+  可以直接写成一条 `all`，计时器夹在触点之间。
+- `MOV`、`ADD/SUB/MUL/DIV/AND/OR/XOR` **不是条件**。官方元件说明是
+  “输入 ON 时执行搬移/运算”，不是“结果为真时输出 ON”；它们必须放在
+  最右侧的 `actions` 中，不能写进 `condition.gate`。
+- `gate` 是有执行顺序的，编译器不会把它展开成多行、不会自动合并、也不会在放不下时
+  重复复制。超过 8 列（2 格动作）或 9 列（1 格线圈）会直接报错；需要拆分时只能在
+  `LDT/LDTI/LDC/LDCI` 触点处拆成独立 network。
 
 ### 动作形态
+
+> `actions` 里的多个动作是**并联输出**，共用左侧条件。计时器/计数器要
+> 驱动右侧的线圈或数据指令时，把计时器/计数器写进 `condition.gate`；
+> `MOV`、算术和逻辑块始终是 `actions` 里的末端输出，放在最右侧。
 
 线圈：
 
@@ -731,13 +747,43 @@ LadEditor 程序树显示的是 `comment` 第一行，后面的 `(1)`、`(9)` �
 
 1 格线圈和 2 格动作可以混排。动作母线在第 8 列，线圈前保留第 8 列 LINE。
 
+### 同一动作、多个触发源
+
+同一个动作由多个条件触发时，不要拆成多条 network；写进一条 network 的
+`any`，公共前缀只画一次：
+
+```json
+{
+  "condition": {
+    "all": [
+      {"contact": "A381"},
+      {"any": [{"contact": "A370"}, {"contact": "A365"}]}
+    ]
+  },
+  "actions": [{"op": "MOV", "src": "R6010", "dst": "R6011"}]
+}
+```
+
+生成两行：`A381` 只画一次，`A370` / `A365` 上下并联，右侧汇合后接
+`MOV R6010 R6011`。`plan-lint` 对“同一动作、条件不同、相邻两条 network”
+报 `same_action_split_network`。
+
+三种情况不要混：
+
+| 情况 | 写法 |
+| --- | --- |
+| 同一条件驱动多个动作 | 一条 network，多个 `actions`（并联输出） |
+| 同一动作由多个条件触发 | 一条 network，条件用 `any`（公共前缀只画一次） |
+| 不同动作只是共用前缀 | 保持多条 network；不要硬拼，也不要擅自加 `A` 继电器 |
+
 以下情况不会强行合并：
 
 - 条件本身已经占满第 8 列，2 格动作放不下；`plan-lint` 报
   `mergeable_condition_too_wide` / `mixed_action_too_wide`。
 - 动作含 `JMP` / `JSR` / `MSG`；流程动作保持独立行，`plan-lint` 报
   `flow_action_not_mergeable`。
-- 只有部分条件相同；不要擅自新增中间继电器。
+- 只有部分条件相同：同一动作的多个触发源用 `any` 合并；不同动作只共用
+  前缀时保持多条 network，不要擅自新增中间继电器。
 
 ### 布局模式
 
@@ -797,6 +843,12 @@ A040 ∧ (A012∨A013) ∧ (S069∨R075.00) ∧ A031 ∧ A051 ∧ R044.05
   ]
 }
 ```
+
+替换含行内计时器/计数器的整行时（例如从 `TIM → OUT` 中删掉 `TIM`），
+用 `condition.gate` 把剩余串联链原样写回即可，不再需要把一行拆成多条等价
+network。若原行是历史写法 `MOV → TIM → OUT`，按语义拆成两条同条件
+network：一条 `actions` 写 `MOV`，另一条用 `TIM` gate 驱动 `OUT`。
+变更仍按整行记录做哈希锁定替换。
 
 ### `insert`
 
@@ -1149,4 +1201,4 @@ downloads/                     版本分发包与 SHA256
 - 本工具仅用于对自有或已获授权设备的离线梯形图分析与生成；不点击编辑器
   界面、不上传 CNC、不修改控制器。
 
-当前版本：`0.3.10p`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.3.11`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
