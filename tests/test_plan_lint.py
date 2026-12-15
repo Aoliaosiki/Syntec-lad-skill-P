@@ -50,6 +50,144 @@ def _rules(result: dict) -> list[str]:
 
 
 class PlanLintTests(unittest.TestCase):
+    def test_prefixed_branches_are_a_valid_network_shape(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "prefix": {
+                        "all": [
+                            {"contact": "A020"},
+                            {"contact": "A023"},
+                        ]
+                    },
+                    "branches": [
+                        {
+                            "condition": {"contact": "I000"},
+                            "actions": [_out("C006")],
+                        },
+                        {
+                            "condition": {"contact": "I001"},
+                            "actions": [_out("C008")],
+                        },
+                    ],
+                }
+            ]
+        )
+        result = lint_plan(plan)
+        self.assertEqual(result["summary"]["error"], 0)
+        self.assertNotIn("network_shape_invalid", _rules(result))
+
+    def test_repeated_common_condition_is_reported_with_equivalent_suggestion(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "condition": {
+                        "any": [
+                            {
+                                "all": [
+                                    {"contact": "I000"},
+                                    {"contact": "I001"},
+                                    {"contact": "I002"},
+                                ]
+                            },
+                            {
+                                "all": [
+                                    {"contact": "I003"},
+                                    {"contact": "I001"},
+                                    {"contact": "I002"},
+                                ]
+                            },
+                        ]
+                    },
+                    "actions": [_out("O000")],
+                }
+            ]
+        )
+        result = lint_plan(plan)
+        issue = next(
+            item
+            for item in result["issues"]
+            if item["rule"] == "condition_not_factored"
+        )
+        self.assertIn("suggested_condition", issue)
+        self.assertEqual(
+            set(issue["suggested_condition"]["all"][0]),
+            {"contact"},
+        )
+
+    def test_already_factored_condition_has_no_factor_warning(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "condition": {
+                        "all": [
+                            {"contact": "I001"},
+                            {"contact": "I002"},
+                            {
+                                "any": [
+                                    {"contact": "I000"},
+                                    {"contact": "I003"},
+                                ]
+                            },
+                        ]
+                    },
+                    "actions": [_out("O000")],
+                }
+            ]
+        )
+        self.assertNotIn("condition_not_factored", _rules(lint_plan(plan)))
+
+    def test_redundant_mirror_network_is_reported(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "condition": {"contact": "I000"},
+                    "actions": [_out("A020")],
+                },
+                {
+                    "condition": {"contact": "A020"},
+                    "actions": [_out("O000")],
+                },
+            ]
+        )
+        self.assertIn("redundant_mirror_network", _rules(lint_plan(plan)))
+
+    def test_change_reuses_readability_checks(self) -> None:
+        change = {
+            "schema": "syntec-lad-change/v1",
+            "base_sha256": "0" * 64,
+            "operations": [
+                {
+                    "op": "insert",
+                    "at_record": 0,
+                    "expected_sha256": "0" * 64,
+                    "networks": [
+                        {
+                            "condition": {
+                                "any": [
+                                    {
+                                        "all": [
+                                            {"contact": "I000"},
+                                            {"contact": "I001"},
+                                        ]
+                                    },
+                                    {
+                                        "all": [
+                                            {"contact": "I002"},
+                                            {"contact": "I001"},
+                                        ]
+                                    },
+                                ]
+                            },
+                            "actions": [_out("O000")],
+                        }
+                    ],
+                }
+            ],
+        }
+        rules = _rules(lint_change(change))
+        self.assertIn("condition_not_factored", rules)
+
     def test_series_gate_is_not_merged_or_reordered(self) -> None:
         gate = {
             "gate": {
@@ -741,8 +879,45 @@ class MCodeAndAxisScaffoldingTests(unittest.TestCase):
             )
         )
         self.assertIn("mcode_wait_without_c38", _rules(result))
+        self.assertFalse(result["ok"])
 
     def test_wait_mcode_with_c38_passes(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "S029"},
+                                {
+                                    "compare": {
+                                        "relation": "=",
+                                        "value": "R0001",
+                                        "other": "#00050",
+                                    }
+                                },
+                            ]
+                        },
+                        "actions": [_out("A150")],
+                    },
+                    {
+                        "condition": {"contact": "A150"},
+                        "actions": [_out("A051")],
+                    },
+                    {
+                        "condition": {
+                            "contact": "A051",
+                            "normally": "closed",
+                        },
+                        "actions": [_out("C038")],
+                    },
+                ]
+            )
+        )
+        self.assertNotIn("mcode_wait_without_c38", _rules(result))
+        self.assertNotIn("mcode_c38_driven_by_decode", _rules(result))
+
+    def test_c38_cannot_use_mcode_decode_state_as_ready(self) -> None:
         result = lint_plan(
             _plan(
                 [
@@ -768,9 +943,11 @@ class MCodeAndAxisScaffoldingTests(unittest.TestCase):
                 ]
             )
         )
-        self.assertNotIn("mcode_wait_without_c38", _rules(result))
+        rules = _rules(result)
+        self.assertIn("mcode_c38_driven_by_decode", rules)
+        self.assertFalse(result["ok"])
 
-    def test_non_wait_mcode_does_not_require_c38(self) -> None:
+    def test_non_wait_mcode_still_requires_fixed_c38_handshake(self) -> None:
         result = lint_plan(
             _plan(
                 [
@@ -792,7 +969,302 @@ class MCodeAndAxisScaffoldingTests(unittest.TestCase):
                 ]
             )
         )
-        self.assertNotIn("mcode_wait_without_c38", _rules(result))
+        self.assertIn("mcode_wait_without_c38", _rules(result))
+        self.assertIn("mcode_state_machine_missing", _rules(result))
+        self.assertFalse(result["ok"])
+
+    def test_constant_c38_is_blocked_for_mcode_plan(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "S029"},
+                                {
+                                    "compare": {
+                                        "relation": "=",
+                                        "value": "R0001",
+                                        "other": "#00050",
+                                    }
+                                },
+                            ]
+                        },
+                        "actions": [_out("A150")],
+                    },
+                    {
+                        "condition": {"always": True},
+                        "actions": [_out("C038")],
+                    },
+                ]
+            )
+        )
+        rules = _rules(result)
+        self.assertIn("mcode_c38_forced_on", rules)
+        self.assertFalse(result["ok"])
+
+    def test_c38_driven_only_by_s029_is_not_a_state_machine(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "S029"},
+                                {
+                                    "compare": {
+                                        "relation": "=",
+                                        "value": "R0001",
+                                        "other": "#00008",
+                                    }
+                                },
+                            ]
+                        },
+                        "actions": [_out("A108")],
+                    },
+                    {
+                        "condition": {"contact": "S029"},
+                        "actions": [_out("C038")],
+                    }
+                ]
+            )
+        )
+        self.assertIn("mcode_state_machine_missing", _rules(result))
+        self.assertFalse(result["ok"])
+
+    def test_state_controlled_c38_satisfies_mcode_gate(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "S029"},
+                                {
+                                    "compare": {
+                                        "relation": "=",
+                                        "value": "R0001",
+                                        "other": "#00050",
+                                    }
+                                },
+                            ]
+                        },
+                        "actions": [_out("A150")],
+                    },
+                    {
+                        "condition": {"contact": "A050"},
+                        "actions": [_out("C038")],
+                    },
+                ]
+            )
+        )
+        rules = _rules(result)
+        self.assertNotIn("mcode_c38_forced_on", rules)
+        self.assertNotIn("mcode_state_machine_missing", rules)
+
+    def test_fixed_mcode_framework_passes(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {"always": True},
+                        "actions": [{"op": "PLS", "operand": "A000"}],
+                    },
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "S029"},
+                                {
+                                    "compare": {
+                                        "relation": "=",
+                                        "value": "R0001",
+                                        "other": "#00050",
+                                    }
+                                },
+                            ]
+                        },
+                        "actions": [_out("A150")],
+                    },
+                    {
+                        "condition": {
+                            "contact": "A150",
+                            "normally": "closed",
+                        },
+                        "actions": [_out("A070")],
+                    },
+                    {
+                        "condition": {
+                            "any": [
+                                {"contact": "A000"},
+                                {
+                                    "all": [
+                                        {"contact": "A050"},
+                                        {"contact": "A051", "normally": "closed"},
+                                    ]
+                                },
+                                {
+                                    "all": [
+                                        {"contact": "A051"},
+                                        {
+                                            "any": [
+                                                {"contact": "A070"},
+                                                {"contact": "C036"},
+                                                {"contact": "C037"},
+                                                {"contact": "S032"},
+                                            ]
+                                        },
+                                    ]
+                                },
+                            ]
+                        },
+                        "actions": [_out("A050")],
+                    },
+                    {
+                        "condition": {
+                            "any": [
+                                {
+                                    "all": [
+                                        {"contact": "A050"},
+                                        {"contact": "S029"},
+                                    ]
+                                },
+                                {
+                                    "all": [
+                                        {"contact": "A051"},
+                                        {"contact": "A050", "normally": "closed"},
+                                    ]
+                                },
+                            ]
+                        },
+                        "actions": [_out("A051")],
+                    },
+                    {
+                        "condition": {"contact": "A050"},
+                        "actions": [_out("C038")],
+                    },
+                ]
+            )
+        )
+        self.assertNotIn("mcode_fixed_framework_missing", _rules(result))
+
+    def test_alternative_mcode_state_machine_is_blocked(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "S029"},
+                                {
+                                    "compare": {
+                                        "relation": "=",
+                                        "value": "R0001",
+                                        "other": "#00050",
+                                    }
+                                },
+                            ]
+                        },
+                        "actions": [_out("A150")],
+                    },
+                    {
+                        "condition": {"contact": "A051", "normally": "closed"},
+                        "actions": [_out("A050")],
+                    },
+                    {
+                        "condition": {"contact": "A050"},
+                        "actions": [_out("C038")],
+                    },
+                ]
+            )
+        )
+        rules = _rules(result)
+        self.assertIn("mcode_fixed_framework_missing", rules)
+        self.assertFalse(result["ok"])
+
+    def test_incomplete_fixed_mcode_framework_is_blocked(self) -> None:
+        result = lint_plan(
+            _plan(
+                [
+                    {
+                        "condition": {"always": True},
+                        "actions": [{"op": "PLS", "operand": "A000"}],
+                    },
+                    {
+                        "condition": {
+                            "all": [
+                                {"contact": "S029"},
+                                {
+                                    "compare": {
+                                        "relation": "=",
+                                        "value": "R0001",
+                                        "other": "#00050",
+                                    }
+                                },
+                            ]
+                        },
+                        "actions": [_out("A150")],
+                    },
+                    {
+                        "condition": {
+                            "contact": "A150",
+                            "normally": "closed",
+                        },
+                        "actions": [_out("A070")],
+                    },
+                    {
+                        "condition": {
+                            "any": [
+                                {
+                                    "all": [
+                                        {"contact": "A050"},
+                                        {"contact": "A051", "normally": "closed"},
+                                    ]
+                                },
+                                {
+                                    "all": [
+                                        {"contact": "A051"},
+                                        {
+                                            "any": [
+                                                {"contact": "A070"},
+                                                {"contact": "C036"},
+                                                {"contact": "C037"},
+                                                {"contact": "S032"},
+                                            ]
+                                        },
+                                    ]
+                                },
+                            ]
+                        },
+                        "actions": [_out("A050")],
+                    },
+                    {
+                        "condition": {
+                            "any": [
+                                {
+                                    "all": [
+                                        {"contact": "A050"},
+                                        {"contact": "S029"},
+                                    ]
+                                },
+                                {
+                                    "all": [
+                                        {"contact": "A051"},
+                                        {"contact": "A050", "normally": "closed"},
+                                    ]
+                                },
+                            ]
+                        },
+                        "actions": [_out("A051")],
+                    },
+                    {
+                        "condition": {"contact": "A050"},
+                        "actions": [_out("C038")],
+                    },
+                ]
+            )
+        )
+        self.assertIn("mcode_fixed_framework_missing", _rules(result))
+        self.assertFalse(result["ok"])
 
     @unittest.skipUnless(AXIS_GENERATION, "axis generation is disabled in public edition")
     def test_axis_scaffolding_is_required(self) -> None:

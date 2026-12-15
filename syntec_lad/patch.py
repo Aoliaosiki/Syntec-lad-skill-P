@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .compiler import compile_networks
+from .compiler import compile_networks, resource_variable_comments
 from .errors import LadPatchError, LadValidationError
 from .inspection import inspect_document, rows_connected
-from .model import LadDocument, iter_comment_blocks
+from .model import LadDocument, encode_comment, iter_comment_blocks
 from .opcodes import is_comment_record
 
 
@@ -170,21 +171,29 @@ def _new_network_records(
     for network in networks:
         if not isinstance(network, dict):
             continue
-        actions = network.get("actions", [])
-        if not isinstance(actions, list):
-            continue
-        for action in actions:
-            if not isinstance(action, dict):
+        action_groups: list[Any] = [network.get("actions", [])]
+        branches = network.get("branches")
+        if isinstance(branches, list):
+            action_groups.extend(
+                branch.get("actions", [])
+                for branch in branches
+                if isinstance(branch, dict)
+            )
+        for actions in action_groups:
+            if not isinstance(actions, list):
                 continue
-            op = str(action.get("op", "")).upper()
-            if op not in ("JMP", "JSR"):
-                continue
-            target = str(action.get("target", action.get("text", ""))).upper()
-            if target not in labels:
-                raise LadPatchError(
-                    f"operation {index} {op} target {target!r} "
-                    "does not name an existing LAB record"
-                )
+            for action in actions:
+                if not isinstance(action, dict):
+                    continue
+                op = str(action.get("op", "")).upper()
+                if op not in ("JMP", "JSR"):
+                    continue
+                target = str(action.get("target", action.get("text", ""))).upper()
+                if target not in labels:
+                    raise LadPatchError(
+                        f"operation {index} {op} target {target!r} "
+                        "does not name an existing LAB record"
+                    )
     try:
         return compile_networks(networks, encoding=encoding)
     except LadValidationError as exc:
@@ -320,6 +329,42 @@ def _prepare_operations(
     return operations
 
 
+def _variable_key(value: Any) -> str:
+    text = str(value or "").strip().upper().removeprefix("@")
+    match = re.fullmatch(
+        r"(I|O|A|C|S|TM|CT|R)([0-9]{1,5})(?:\.([0-9]{1,2}))?",
+        text,
+    )
+    if not match:
+        return text
+    bit = f".{int(match.group(3)):02d}" if match.group(3) is not None else ""
+    return f"{match.group(1)}{int(match.group(2))}{bit}"
+
+
+def _append_resource_comments(
+    document: LadDocument,
+    change: dict[str, Any],
+) -> None:
+    entries = resource_variable_comments({"resources": change.get("resources", [])})
+    if not entries:
+        return
+    existing = {
+        _variable_key(item.get("name"))
+        for item in document.variable_comments
+    }
+    for entry in entries:
+        key = _variable_key(entry.get("name"))
+        if key in existing:
+            continue
+        text = (
+            f"{entry.get('name', '')} \t"
+            f"{entry.get('short', '')} \t"
+            f"{entry.get('long', '')}"
+        )
+        document.records.extend(encode_comment(text, 4, document.encoding))
+        existing.add(key)
+
+
 def apply_change_plan(
     document: LadDocument | Path | str,
     change: dict[str, Any],
@@ -389,6 +434,7 @@ def apply_change_plan(
         encoding=document.encoding,
         source_path=document.source_path,
     )
+    _append_resource_comments(result_document, change)
     result_document.original_sha256 = before
     after = result_document.sha256
     result = PatchResult(

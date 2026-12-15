@@ -36,7 +36,20 @@ TIMER_ACTIONS = {"TIM"}
 COUNTER_ACTIONS = {"CNTUP", "CNTDOWN", "CNTRESET", "CNTRINGUP", "CNTRINGDOWN"}
 AXIS_ACTIONS = {"AXMOVE", "AXRUN", "AXSTOP"}
 SPLIT_HINT_ACTIONS = {"OUT", "OUTI", "SET", "RST", "MOV", "TIM"} | COUNTER_ACTIONS
-WAIT_M_CODES = {3, 4, 5, 6, 19, 50, 51, 52, 53}
+MIRROR_SAFE_ACTIONS = {
+    "OUT",
+    "OUTI",
+    "SET",
+    "RST",
+    "MOV",
+    "ADD",
+    "SUB",
+    "MUL",
+    "DIV",
+    "AND",
+    "OR",
+    "XOR",
+}
 ADDR_TOKEN_RE = re.compile(r"@?\b(I|O|A|C|S|TM|CT)(\d{1,4})(?:\.(\d{1,2}))?\b")
 REG_TOKEN_RE = re.compile(r"@?\bR(\d{1,5})(?:\.(\d{1,2}))?\b")
 AXIS_TOKEN_RE = re.compile(r"^AX(\d{1,5})$")
@@ -59,6 +72,12 @@ BUILD_BLOCKING_RULES = frozenset(
         "program_title_too_long",
         "program_title_sentence",
         "resources_missing",
+        "mcode_decode_without_s029",
+        "mcode_wait_without_c38",
+        "mcode_c38_forced_on",
+        "mcode_state_machine_missing",
+        "mcode_c38_driven_by_decode",
+        "mcode_fixed_framework_missing",
     }
 )
 
@@ -116,17 +135,205 @@ def _action_width(action: Any) -> int:
     return 1 if str(action.get("op", "")).upper() in ONE_CELL_ACTIONS else 2
 
 
+def _and_conditions(first: Any, second: Any) -> Any:
+    required = []
+    for condition in (first, second):
+        if condition is None:
+            continue
+        if isinstance(condition, dict) and condition.get("always") is True:
+            continue
+        required.append(condition)
+    if not required:
+        return {"always": True}
+    if len(required) == 1:
+        return required[0]
+    return {"all": required}
+
+
+def _network_segments(network: dict[str, Any]) -> list[tuple[Any, Any]]:
+    """Return logical (condition, actions) segments for either network shape."""
+
+    branches = network.get("branches")
+    if isinstance(branches, list):
+        prefix = network.get("prefix")
+        return [
+            (
+                _and_conditions(prefix, branch.get("condition")),
+                branch.get("actions"),
+            )
+            for branch in branches
+            if isinstance(branch, dict)
+        ]
+    return [(network.get("condition"), network.get("actions"))]
+
+
+def _network_actions(network: dict[str, Any]) -> list[Any]:
+    actions: list[Any] = []
+    for _condition, group in _network_segments(network):
+        if isinstance(group, list):
+            actions.extend(group)
+    return actions
+
+
+def _condition_literal_map(condition: Any) -> dict[tuple[Any, ...], dict[str, Any]]:
+    literals: dict[tuple[Any, ...], dict[str, Any]] = {}
+    if not isinstance(condition, dict):
+        return literals
+    if "contact" in condition or "compare" in condition:
+        node = _parse_condition_node(condition)
+        if node.leaf is not None:
+            literals[_leaf_key(node.leaf)] = dict(condition)
+        return literals
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list):
+            for child in children:
+                literals.update(_condition_literal_map(child))
+    return literals
+
+
+def _condition_leaf_count_node(node: Any) -> int:
+    if node.kind == "true":
+        return 0
+    if node.kind == "leaf":
+        return 1
+    return sum(_condition_leaf_count_node(child) for child in node.children)
+
+
+def _expression_size(expression: tuple[Any, ...]) -> int:
+    kind = expression[0]
+    if kind == "always":
+        return 0
+    if kind == "lit":
+        return 1
+    return sum(_expression_size(child) for child in expression[1])
+
+
+def _factor_dnf_expression(
+    terms: frozenset[frozenset[tuple[Any, ...]]],
+) -> tuple[Any, ...]:
+    if frozenset() in terms:
+        return ("always",)
+    if len(terms) == 1:
+        term = next(iter(terms))
+        literals = tuple(("lit", key) for key in sorted(term, key=repr))
+        if not literals:
+            return ("always",)
+        if len(literals) == 1:
+            return literals[0]
+        return ("all", literals)
+
+    common = set(next(iter(terms)))
+    for term in terms:
+        common &= set(term)
+    if common:
+        remainder = frozenset(
+            frozenset(term - common) for term in terms
+        )
+        inner = _factor_dnf_expression(remainder)
+        children = [
+            ("lit", key) for key in sorted(common, key=repr)
+        ]
+        if inner != ("always",):
+            children.append(inner)
+        if len(children) == 1:
+            return children[0]
+        return ("all", tuple(children))
+
+    counts: dict[tuple[Any, ...], int] = {}
+    for term in terms:
+        for key in term:
+            counts[key] = counts.get(key, 0) + 1
+    factor = max(
+        counts,
+        key=lambda key: (counts[key], repr(key)),
+    )
+    yes_terms = frozenset(term - {factor} for term in terms if factor in term)
+    no_terms = frozenset(term for term in terms if factor not in term)
+    yes = _factor_dnf_expression(yes_terms)
+    yes_branch = (
+        ("lit", factor)
+    )
+    if yes != ("always",):
+        yes_branch = ("all", (yes_branch, yes))
+    if not no_terms:
+        return yes_branch
+    return ("any", (yes_branch, _factor_dnf_expression(no_terms)))
+
+
+def _expression_to_condition(
+    expression: tuple[Any, ...],
+    literals: dict[tuple[Any, ...], dict[str, Any]],
+) -> dict[str, Any]:
+    kind = expression[0]
+    if kind == "always":
+        return {"always": True}
+    if kind == "lit":
+        return dict(literals[expression[1]])
+    children = [
+        _expression_to_condition(child, literals)
+        for child in expression[1]
+    ]
+    if kind == "all":
+        flattened: list[dict[str, Any]] = []
+        for child in children:
+            if child.get("always") is True:
+                continue
+            if isinstance(child.get("all"), list):
+                flattened.extend(child["all"])
+            else:
+                flattened.append(child)
+        if not flattened:
+            return {"always": True}
+        if len(flattened) == 1:
+            return flattened[0]
+        return {"all": flattened}
+    if kind == "any":
+        if any(child.get("always") is True for child in children):
+            return {"always": True}
+        flattened = []
+        for child in children:
+            if isinstance(child.get("any"), list):
+                flattened.extend(child["any"])
+            else:
+                flattened.append(child)
+        if len(flattened) == 1:
+            return flattened[0]
+        return {"any": flattened}
+    raise LadError(f"unknown factored expression kind: {kind}")
+
+
+def _suggest_factored_condition(
+    condition: Any,
+) -> tuple[dict[str, Any], int, int] | None:
+    if condition is None or _condition_has_gate(condition):
+        return None
+    node = _parse_condition_node(condition)
+    if node.kind == "true":
+        return None
+    literals = _condition_literal_map(condition)
+    signature = condition_signature(condition)
+    expression = _factor_dnf_expression(signature)
+    candidate = _expression_to_condition(expression, literals)
+    try:
+        if condition_signature(candidate) != signature:
+            return None
+    except LadError:
+        return None
+    current_size = _condition_leaf_count_node(node)
+    suggested_size = _expression_size(expression)
+    if suggested_size >= current_size:
+        return None
+    return candidate, current_size, suggested_size
+
+
 def _network_widths(network: dict[str, Any]) -> set[int]:
-    actions = network.get("actions")
-    if not isinstance(actions, list):
-        return set()
+    actions = _network_actions(network)
     return {_action_width(action) for action in actions}
 
 
 def _has_flow_action(network: dict[str, Any]) -> bool:
-    actions = network.get("actions")
-    if not isinstance(actions, list):
-        return False
+    actions = _network_actions(network)
     return any(
         isinstance(action, dict)
         and str(action.get("op", "")).upper() in FLOW_ACTIONS
@@ -495,6 +702,392 @@ def _same_action_split_issues(
     return issues
 
 
+def _network_shape_issues(
+    network: dict[str, Any],
+    program: str,
+    network_id: str,
+) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    has_branches = "branches" in network
+    has_actions = "actions" in network
+    if has_branches:
+        if has_actions or "condition" in network:
+            issues.append(
+                _issue(
+                    "network_shape_invalid",
+                    "error",
+                    f"{network_id} 同时使用了 actions/condition 与 prefix/branches；"
+                    "普通网络和共享前缀网络必须二选一",
+                    program=program,
+                    networks=[network_id],
+                )
+            )
+        if "prefix" not in network:
+            issues.append(
+                _issue(
+                    "network_shape_invalid",
+                    "error",
+                    f"{network_id} 使用 branches 但缺少 prefix；"
+                    "没有任何分支条件可共用的无条件结构请直接写 actions",
+                    program=program,
+                    networks=[network_id],
+                )
+            )
+        branches = network.get("branches")
+        if not isinstance(branches, list) or not branches:
+            issues.append(
+                _issue(
+                    "network_shape_invalid",
+                    "error",
+                    f"{network_id}.branches 必须是非空数组",
+                    program=program,
+                    networks=[network_id],
+                )
+            )
+        else:
+            for index, branch in enumerate(branches, start=1):
+                if not isinstance(branch, dict):
+                    issues.append(
+                        _issue(
+                            "network_shape_invalid",
+                            "error",
+                            f"{network_id} 的支路 {index} 不是对象",
+                            program=program,
+                            networks=[network_id],
+                        )
+                    )
+                    continue
+                actions = branch.get("actions")
+                if not isinstance(actions, list) or not actions:
+                    issues.append(
+                        _issue(
+                            "network_shape_invalid",
+                            "error",
+                            f"{network_id} 的支路 {index} 缺少非空 actions",
+                            program=program,
+                            networks=[network_id],
+                        )
+                    )
+        if str(network.get("layout", "auto")).lower() != "auto":
+            issues.append(
+                _issue(
+                    "prefixed_layout_not_supported",
+                    "error",
+                    f"{network_id} 是 prefix/branches 网络，只支持 layout=auto；"
+                    "共享前缀不能退回逐动作 DNF 展开",
+                    program=program,
+                    networks=[network_id],
+                )
+            )
+        return issues
+    if not has_actions:
+        issues.append(
+            _issue(
+                "network_shape_invalid",
+                "error",
+                f"{network_id} 缺少 actions",
+                program=program,
+                networks=[network_id],
+            )
+        )
+    elif not isinstance(network.get("actions"), list) or not network.get("actions"):
+        issues.append(
+            _issue(
+                "network_shape_invalid",
+                "error",
+                f"{network_id}.actions 必须是非空数组",
+                program=program,
+                networks=[network_id],
+            )
+        )
+    return issues
+
+
+def _network_comment_issues(
+    network: dict[str, Any],
+    program: str,
+    network_id: str,
+) -> list[dict[str, Any]]:
+    raw = network.get("comment")
+    if raw is None:
+        return []
+    first_line = str(raw).strip().splitlines()[0].strip()
+    if not first_line:
+        return []
+    too_long = len(first_line) > 24
+    sentence = bool(re.search(r"[，,。；;！!？?]", first_line)) and len(
+        first_line
+    ) > 16
+    if not too_long and not sentence:
+        return []
+    return [
+        _issue(
+            "network_comment_not_concise",
+            "warning",
+            f"{network_id} 的第一行批注有 {len(first_line)} 字，像一句现场说明："
+            f"{first_line!r}。网络批注只留动作或功能短标题；触发条件、"
+            "点位来源、占位/改写说明和长解释放到 resources.purpose/note、"
+            "程序批注或交付说明里",
+            program=program,
+            networks=[network_id],
+        )
+    ]
+
+
+def _factored_condition_issues(
+    condition: Any,
+    program: str,
+    network_id: str,
+    *,
+    label: str,
+) -> list[dict[str, Any]]:
+    try:
+        suggestion = _suggest_factored_condition(condition)
+    except LadError:
+        return []
+    if suggestion is None:
+        return []
+    candidate, current_size, suggested_size = suggestion
+    return [
+        _issue(
+            "condition_not_factored",
+            "warning",
+            f"{network_id}{label}把相同的串联条件重复写进了多个并联项"
+            f"（{current_size} 个元件引用可降为 {suggested_size} 个）。"
+            "先把公共条件提到 any 外面，再串联其它条件；不要靠编译器"
+            "逐行展开同一组触点",
+            program=program,
+            networks=[network_id],
+            extra={"suggested_condition": candidate},
+        )
+    ]
+
+
+def _network_style_issues(
+    network: dict[str, Any],
+    program: str,
+    network_id: str,
+) -> list[dict[str, Any]]:
+    issues = _network_shape_issues(network, program, network_id)
+    issues.extend(_network_comment_issues(network, program, network_id))
+    if isinstance(network.get("branches"), list):
+        issues.extend(
+            _factored_condition_issues(
+                network.get("prefix"),
+                program,
+                network_id,
+                label="的 prefix ",
+            )
+        )
+        for index, branch in enumerate(network["branches"], start=1):
+            if not isinstance(branch, dict):
+                continue
+            issues.extend(
+                _factored_condition_issues(
+                    branch.get("condition"),
+                    program,
+                    network_id,
+                    label=f"的第 {index} 支路 ",
+                )
+            )
+    else:
+        issues.extend(
+            _factored_condition_issues(
+                network.get("condition"),
+                program,
+                network_id,
+                label="的条件",
+            )
+        )
+    return issues
+
+
+def _redundant_mirror_issues(
+    networks: list[Any],
+    program: str,
+    usage: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    previous: (
+        tuple[str, str, Any, list[Any]]
+        | None
+    ) = None
+    for index, network in enumerate(networks, start=1):
+        if not isinstance(network, dict):
+            previous = None
+            continue
+        network_id = f"N{index:04d}"
+        if "branches" in network or not isinstance(network.get("actions"), list):
+            previous = None
+            continue
+        actions = network.get("actions")
+        condition = network.get("condition")
+        previous_out: tuple[str, str, Any, list[Any]] | None = None
+        if isinstance(actions, list):
+            for action in actions:
+                if not isinstance(action, dict):
+                    continue
+                if str(action.get("op", "")).upper() != "OUT":
+                    continue
+                address = _normalize(action.get("operand"))
+                if address:
+                    previous_out = (
+                        network_id,
+                        address,
+                        condition,
+                        actions,
+                    )
+                    break
+
+        if (
+            previous is not None
+            and isinstance(condition, dict)
+            and set(condition) <= {"contact", "normally"}
+            and str(condition.get("normally", "open")).lower() == "open"
+        ):
+            mirror = _normalize(condition.get("contact"))
+            previous_id, source, previous_condition, previous_actions = previous
+            current_actions = actions
+            safe_actions = all(
+                isinstance(action, dict)
+                and str(action.get("op", "")).upper() in MIRROR_SAFE_ACTIONS
+                for action in current_actions
+            )
+            only_writer = (
+                bool(mirror)
+                and usage.get(mirror, {}).get("writes", 0) == 1
+            )
+            no_gates = (
+                not _condition_has_gate(condition)
+                and not _condition_has_gate(previous_condition)
+            )
+            no_flow = (
+                not _has_flow_action({"actions": previous_actions})
+                and not _has_flow_action({"actions": current_actions})
+            )
+            widths = {
+                _action_width(action)
+                for action in list(previous_actions) + list(current_actions)
+            }
+            action_start = 8 if 2 in widths else 9
+            try:
+                previous_width = _condition_width(
+                    previous_condition
+                )
+            except LadError:
+                previous_width = 99
+            if (
+                mirror == source
+                and safe_actions
+                and only_writer
+                and no_gates
+                and no_flow
+                and previous_width <= action_start
+            ):
+                issues.append(
+                    _issue(
+                        "redundant_mirror_network",
+                        "warning",
+                        f"{previous_id} 已用普通线圈 OUT 驱动 {source}，"
+                        f"{network_id} 又把 {source} 的常开触点单独作为条件去"
+                        "驱动输出。若中间没有流程分支或外部改写，"
+                        f"把 {network_id} 的全部 actions 并入 {previous_id}，"
+                        "直接共用上一行的条件；不要只为搬运一个普通线圈"
+                        "再画一层镜像 network",
+                        program=program,
+                        networks=[previous_id, network_id],
+                    )
+                )
+
+        previous = (
+            (
+                previous_out[0],
+                previous_out[1],
+                previous_out[2],
+                previous_out[3],
+            )
+            if previous_out is not None
+            else None
+        )
+    return issues
+
+
+def _shared_prefix_split_issues(
+    networks: list[Any],
+    program: str,
+) -> list[dict[str, Any]]:
+    """Suggest prefix/branches when adjacent conjunctions share conditions."""
+
+    issues: list[dict[str, Any]] = []
+    previous: tuple[str, Any, list[Any]] | None = None
+    for index, network in enumerate(networks, start=1):
+        if not isinstance(network, dict) or "branches" in network:
+            previous = None
+            continue
+        actions = network.get("actions")
+        condition = network.get("condition")
+        if not isinstance(actions, list):
+            previous = None
+            continue
+        network_id = f"N{index:04d}"
+        if previous is not None:
+            previous_id, previous_condition, previous_actions = previous
+            if (
+                previous_actions != actions
+                and not _condition_has_gate(previous_condition)
+                and not _condition_has_gate(condition)
+            ):
+                try:
+                    left = condition_signature(previous_condition)
+                    right = condition_signature(condition)
+                except LadError:
+                    left = right = frozenset()
+                if len(left) == 1 and len(right) == 1:
+                    left_term = next(iter(left))
+                    right_term = next(iter(right))
+                    common = left_term & right_term
+                    if (
+                        common
+                        and left_term - common
+                        and right_term - common
+                    ):
+                        issues.append(
+                            _issue(
+                                "shared_prefix_split_network",
+                                "info",
+                                f"{previous_id} 与 {network_id} 动作不同，"
+                                f"但条件有 {len(common)} 个完全相同的串联项。"
+                                "如果两条都紧邻且执行顺序没有间隔，可改成一条 "
+                                "prefix/branches 网络：prefix 只画一次，"
+                                "两个 branches 分别保留各自条件和动作",
+                                program=program,
+                                networks=[previous_id, network_id],
+                            )
+                        )
+        previous = (network_id, condition, actions)
+    return issues
+
+
+def _readability_issues(
+    networks: list[Any],
+    program: str,
+    usage: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for index, network in enumerate(networks, start=1):
+        if isinstance(network, dict):
+            issues.extend(
+                _network_style_issues(
+                    network,
+                    program,
+                    f"N{index:04d}",
+                )
+            )
+    issues.extend(_redundant_mirror_issues(networks, program, usage))
+    issues.extend(_shared_prefix_split_issues(networks, program))
+    return issues
+
+
 def _collect_networks(
     networks: Any,
     program: str,
@@ -506,16 +1099,43 @@ def _collect_networks(
         if not isinstance(network, dict):
             continue
         network_id = f"N{index:04d}"
+        branches = network.get("branches")
+        if isinstance(branches, list):
+            _collect_condition_usage(
+                network.get("prefix"),
+                usage,
+                program=program,
+                network=network_id,
+            )
+            for branch in branches:
+                if not isinstance(branch, dict):
+                    continue
+                _collect_condition_usage(
+                    branch.get("condition"),
+                    usage,
+                    program=program,
+                    network=network_id,
+                )
+                actions = branch.get("actions")
+                if not isinstance(actions, list):
+                    continue
+                for action in actions:
+                    if not isinstance(action, dict):
+                        continue
+                    _touch_action(
+                        usage,
+                        action,
+                        program=program,
+                        network=network_id,
+                    )
+            continue
         _collect_condition_usage(
             network.get("condition"),
             usage,
             program=program,
             network=network_id,
         )
-        actions = network.get("actions")
-        if not isinstance(actions, list):
-            continue
-        for action in actions:
+        for action in _network_actions(network):
             if not isinstance(action, dict):
                 continue
             _touch_action(
@@ -681,10 +1301,7 @@ def _axis_issues(container: dict[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(network, dict):
                 continue
             network_id = f"N{index:04d}"
-            actions = network.get("actions")
-            if not isinstance(actions, list):
-                continue
-            for action in actions:
+            for action in _network_actions(network):
                 if not isinstance(action, dict):
                     continue
                 op = str(action.get("op") or "").upper()
@@ -823,28 +1440,28 @@ def _axis_actions(
         for index, network in enumerate(networks, start=1):
             if not isinstance(network, dict):
                 continue
-            raw_actions = network.get("actions")
-            if not isinstance(raw_actions, list):
-                continue
-            for action in raw_actions:
-                if not isinstance(action, dict):
+            for condition, raw_actions in _network_segments(network):
+                if not isinstance(raw_actions, list):
                     continue
-                op = str(action.get("op") or "").upper()
-                if op not in AXIS_ACTIONS:
-                    continue
-                match = AXIS_TOKEN_RE.fullmatch(
-                    str(action.get("axis") or "").strip().upper()
-                )
-                axis_number = int(match.group(1)) if match else 0
-                actions.append(
-                    (
-                        program,
-                        f"N{index:04d}",
-                        action,
-                        axis_number,
-                        network.get("condition"),
+                for action in raw_actions:
+                    if not isinstance(action, dict):
+                        continue
+                    op = str(action.get("op") or "").upper()
+                    if op not in AXIS_ACTIONS:
+                        continue
+                    match = AXIS_TOKEN_RE.fullmatch(
+                        str(action.get("axis") or "").strip().upper()
                     )
-                )
+                    axis_number = int(match.group(1)) if match else 0
+                    actions.append(
+                        (
+                            program,
+                            f"N{index:04d}",
+                            action,
+                            axis_number,
+                            condition,
+                        )
+                    )
     return actions
 
 
@@ -1025,11 +1642,7 @@ def _axis_move_data_order_issues(container: dict[str, Any]) -> list[dict[str, An
             if not isinstance(network, dict):
                 continue
             network_id = f"N{index:04d}"
-            actions = network.get("actions")
-            if not isinstance(actions, list):
-                continue
-
-            for action in actions:
+            for action in _network_actions(network):
                 if not isinstance(action, dict):
                     continue
                 op = str(action.get("op") or "").upper()
@@ -1136,28 +1749,344 @@ def _mcode_decode_issues(container: dict[str, Any]) -> list[dict[str, Any]]:
         for index, network in enumerate(networks, start=1):
             if not isinstance(network, dict):
                 continue
-            condition = network.get("condition")
-            codes: set[int] = set()
-            _walk_m_compare(condition, codes)
-            if not codes:
+            for condition, _actions in _network_segments(network):
+                codes: set[int] = set()
+                _walk_m_compare(condition, codes)
+                if not codes:
+                    continue
+                found: set[str] = set()
+                _walk_condition(condition, found)
+                if "S29" in found:
+                    continue
+                formatted = ", ".join(f"M{code:02d}" for code in sorted(codes))
+                issues.append(
+                    _issue(
+                        "mcode_decode_without_s029",
+                        "error",
+                        f"网络解码 {formatted} 时没有串 S029（M 码读取旗标）。"
+                        "R1 只在 S029 有效时代表当前 M 码；只比较 R1 会在"
+                        "其他 M 码或旧值上误动作。画面上确认是否另有一层"
+                        "总允许，否则把 S029 串进解码条件",
+                        program=program,
+                        networks=[f"N{index:04d}"],
+                    )
+                )
+    return issues
+
+
+def _condition_is_unconditional(condition: Any) -> bool:
+    if condition is None:
+        return True
+    return isinstance(condition, dict) and condition.get("always") is True
+
+
+def _positive_a_contacts(condition: Any) -> set[str]:
+    contacts: set[str] = set()
+    if not isinstance(condition, dict):
+        return contacts
+    contact = condition.get("contact")
+    if contact is not None:
+        address = _normalize(contact)
+        if (
+            address.startswith("A")
+            and str(condition.get("normally") or "open").lower() != "closed"
+        ):
+            contacts.add(address)
+        return contacts
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list):
+            for child in children:
+                contacts.update(_positive_a_contacts(child))
+    return contacts
+
+
+def _negative_a_contacts(condition: Any) -> set[str]:
+    contacts: set[str] = set()
+    if not isinstance(condition, dict):
+        return contacts
+    contact = condition.get("contact")
+    if contact is not None:
+        address = _normalize(contact)
+        if (
+            address.startswith("A")
+            and str(condition.get("normally") or "open").lower() == "closed"
+        ):
+            contacts.add(address)
+        return contacts
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list):
+            for child in children:
+                contacts.update(_negative_a_contacts(child))
+    return contacts
+
+
+def _mcode_decode_state_bits(container: dict[str, Any]) -> set[str]:
+    """A bits written directly by an S029 + R1 decode network."""
+
+    bits: set[str] = set()
+    for _program, networks in _network_groups(container):
+        if not isinstance(networks, list):
+            continue
+        for network in networks:
+            if not isinstance(network, dict):
                 continue
-            found: set[str] = set()
-            _walk_condition(condition, found)
-            if "S29" in found:
+            for condition, actions in _network_segments(network):
+                codes: set[int] = set()
+                _walk_m_compare(condition, codes)
+                if not codes:
+                    continue
+                contacts: set[str] = set()
+                _walk_condition(condition, contacts)
+                if "S29" not in contacts or not isinstance(actions, list):
+                    continue
+                for action in actions:
+                    if not isinstance(action, dict):
+                        continue
+                    if str(action.get("op") or "").upper() not in COIL_ACTIONS:
+                        continue
+                    operand = _normalize(action.get("operand"))
+                    if operand.startswith("A"):
+                        bits.add(operand)
+    return bits
+
+
+def _condition_is_exact_contact(condition: Any, address: str) -> bool:
+    if not isinstance(condition, dict):
+        return False
+    permitted = {"contact", "normally"}
+    if set(condition) - permitted:
+        return False
+    return (
+        _normalize(condition.get("contact")) == address
+        and str(condition.get("normally") or "open").lower() != "closed"
+    )
+
+
+def _mcode_fixed_framework_issues(
+    container: dict[str, Any],
+    m_codes: set[int],
+) -> list[dict[str, Any]]:
+    """Require the project's fixed A000/A050/A051/A070 MST scaffold."""
+
+    if not m_codes:
+        return []
+
+    a000_pls = False
+    writes: dict[str, list[Any]] = {
+        "A50": [],
+        "A51": [],
+        "A70": [],
+        "C38": [],
+    }
+    first_network: str | None = None
+
+    for program, networks in _network_groups(container):
+        if not isinstance(networks, list):
+            continue
+        for index, network in enumerate(networks, start=1):
+            if not isinstance(network, dict):
                 continue
-            formatted = ", ".join(f"M{code:02d}" for code in sorted(codes))
+            network_id = f"N{index:04d}"
+            for condition, actions in _network_segments(network):
+                if not isinstance(actions, list):
+                    continue
+                for action in actions:
+                    if not isinstance(action, dict):
+                        continue
+                    op = str(action.get("op") or "").upper()
+                    operand = _normalize(action.get("operand"))
+                    if (
+                        operand == "A0"
+                        and op == "PLS"
+                        and _condition_is_unconditional(condition)
+                    ):
+                        a000_pls = True
+                        if first_network is None:
+                            first_network = network_id
+                    if operand in writes and op in {"OUT", "OUTI"}:
+                        writes[operand].append(condition)
+
+    missing: list[str] = []
+    if not a000_pls:
+        missing.append("A000 不是开机 PLS")
+    for address in ("A50", "A51", "A70"):
+        if not writes[address]:
+            missing.append(f"没有用 OUT 写 A{address[1:].zfill(3)}")
+
+    a050_conditions = writes["A50"]
+    a050_positive_a = {
+        address
+        for condition in a050_conditions
+        for address in _positive_a_contacts(condition)
+    }
+    a050_negative_a = {
+        address
+        for condition in a050_conditions
+        for address in _negative_a_contacts(condition)
+    }
+    a050_contacts = {
+        address
+        for condition in a050_conditions
+        for address in _walk_condition_contacts(condition)
+    }
+    if "A0" not in a050_positive_a:
+        missing.append("A050 缺少 A000 开机支路")
+    if "A50" not in a050_positive_a:
+        missing.append("A050 缺少 A050&!A051 就绪自保持支路")
+    if "A51" not in a050_positive_a or "A51" not in a050_negative_a:
+        missing.append("A050 未同时包含 A051 完成退出支路和 ¬A051 就绪自保持支路")
+    if "A70" not in a050_positive_a:
+        missing.append("A050 退出支路未串 A070 非等待通路")
+    if not {"C36", "C37", "S32"}.issubset(a050_contacts):
+        missing.append("A050 退出支路缺少 C036/C037/S032 急停或复位路径")
+
+    a051_conditions = writes["A51"]
+    a051_positive_a = {
+        address
+        for condition in a051_conditions
+        for address in _positive_a_contacts(condition)
+    }
+    a051_negative_a = {
+        address
+        for condition in a051_conditions
+        for address in _negative_a_contacts(condition)
+    }
+    s029_positive = any(
+        "S29" in {
+            address
+            for address in _walk_condition_contacts(condition)
+        }
+        for condition in a051_conditions
+    )
+    if (
+        "A50" not in a051_positive_a
+        or "A51" not in a051_positive_a
+        or "A50" not in a051_negative_a
+        or not s029_positive
+    ):
+        missing.append("A051 未按 (A050&S029) 置位、A051&¬A050 自保持的固定结构编写")
+
+    if not any(
+        _condition_is_exact_contact(condition, "A50")
+        for condition in writes["C38"]
+    ):
+        missing.append("C038 不是只由 A050 直接驱动")
+
+    if not missing:
+        return []
+    return [
+        _issue(
+            "mcode_fixed_framework_missing",
+            "error",
+            "新 M 码程序必须使用固定 MST 大框架 A000/A050/A051/A070："
+            + "；".join(missing)
+            + "。不要用其他等价状态机、直接条件或常 ON 代替",
+            program=None,
+            networks=[first_network] if first_network else [],
+        )
+    ]
+
+
+def _walk_condition_contacts(condition: Any) -> set[str]:
+    contacts: set[str] = set()
+    _walk_condition(condition, contacts)
+    return contacts
+
+
+def _mcode_c38_state_issues(container: dict[str, Any]) -> list[dict[str, Any]]:
+    """Require M-code plans to use a state-controlled C038, not a constant ON."""
+
+    issues: list[dict[str, Any]] = []
+    m_codes: set[int] = set()
+    c38_writes: list[tuple[str | None, str, Any]] = []
+    decode_bits = _mcode_decode_state_bits(container)
+
+    for program, networks in _network_groups(container):
+        if not isinstance(networks, list):
+            continue
+        for index, network in enumerate(networks, start=1):
+            if not isinstance(network, dict):
+                continue
+            network_id = f"N{index:04d}"
+            for condition, actions in _network_segments(network):
+                _walk_m_compare(condition, m_codes)
+                if not isinstance(actions, list):
+                    continue
+                for action in actions:
+                    if not isinstance(action, dict):
+                        continue
+                    op = str(action.get("op") or "").upper()
+                    if op not in COIL_ACTIONS:
+                        continue
+                    operand = _normalize(action.get("operand"))
+                    if operand == "C38":
+                        c38_writes.append((program, network_id, condition))
+
+    if not m_codes:
+        return issues
+
+    if not c38_writes:
+        issues.append(
+            _issue(
+                "mcode_state_machine_missing",
+                "error",
+                "完整计划包含 S029/R1 M 码译码，却没有 C038 状态输出。必须写"
+                "MST 就绪/执行状态，并由就绪状态驱动 C038；非等待型可以保持"
+                "C038 ON，但不能省略完成握手",
+                program=None,
+                networks=[],
+            )
+        )
+        return issues
+
+    stateful_c38 = False
+    for program, network_id, condition in c38_writes:
+        if _condition_is_unconditional(condition):
             issues.append(
                 _issue(
-                    "mcode_decode_without_s029",
-                    "warning",
-                    f"网络解码 {formatted} 时没有串 S029（M 码读取旗标）。"
-                    "R1 只在 S029 有效时代表当前 M 码；只比较 R1 会在"
-                    "其他 M 码或旧值上误动作。画面上确认是否另有一层"
-                    "总允许，否则把 S029 串进解码条件",
+                    "mcode_c38_forced_on",
+                    "error",
+                    "C038 由无条件/always 网络强制 ON，绕过了 M 码状态机。"
+                    "等待型 M 码执行期间必须让 C038 OFF，并在真实完成条件满足后"
+                    "由就绪状态恢复 ON",
                     program=program,
-                    networks=[f"N{index:04d}"],
+                    networks=[network_id],
                 )
             )
+            continue
+        contacts: set[str] = set()
+        _walk_condition(condition, contacts)
+        if any(address.startswith("A") for address in contacts):
+            stateful_c38 = True
+        decode_enables = _positive_a_contacts(condition) & decode_bits
+        if decode_enables:
+            issues.append(
+                _issue(
+                    "mcode_c38_driven_by_decode",
+                    "error",
+                    f"C038 由 M 码译码请求位 {', '.join(sorted(decode_enables))} "
+                    "直接导通。译码位表示当前 M 码已请求/待完成，不能作为"
+                    " MST 就绪条件；等待型 M 码执行期间必须使 C038 OFF，"
+                    "改由独立就绪状态驱动 C038",
+                    program=program,
+                    networks=[network_id],
+                )
+            )
+
+    if not stateful_c38:
+        issues.append(
+            _issue(
+                "mcode_state_machine_missing",
+                "error",
+                "C038 有写入，但没有任何网络用 A 状态位决定是否放行。"
+                "C038 必须由 MST 就绪/完成状态驱动，不能用 S029 或常 ON 直接"
+                "冒充整段握手",
+                program=None,
+                networks=[network_id for _program, network_id, _condition in c38_writes],
+            )
+        )
     return issues
 
 
@@ -1166,27 +2095,29 @@ def _mcode_issues(
     usage: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
     issues = _mcode_decode_issues(container)
-    wait_found: set[int] = set()
+    issues.extend(_mcode_c38_state_issues(container))
+    m_codes: set[int] = set()
     for _program, networks in _network_groups(container):
         if not isinstance(networks, list):
             continue
         for network in networks:
             if isinstance(network, dict):
-                _walk_m_compare(network.get("condition"), wait_found)
-    wait_found &= WAIT_M_CODES
-    if not wait_found:
+                for condition, _actions in _network_segments(network):
+                    _walk_m_compare(condition, m_codes)
+    issues.extend(_mcode_fixed_framework_issues(container, m_codes))
+    if not m_codes:
         return issues
     if usage.get("C38", {}).get("writes", 0) > 0:
         return issues
-    codes = ", ".join(f"M{code:02d}" for code in sorted(wait_found))
+    codes = ", ".join(f"M{code:02d}" for code in sorted(m_codes))
     issues.append(
         _issue(
             "mcode_wait_without_c38",
-            "warning",
-            f"plan 解碼了等待型 M 码 {codes}，但没有任何 C38 写入。等待型 "
-            "M 码必须在执行期间把 C38 拉低，完成条件满足后再恢复 ON；"
-            "否则 CNC 会一直停在当前单节。非等待型 M 码（如冷却水）"
-            "才不需要处理 C38",
+            "error",
+            f"plan 解码了 M 码 {codes}，但没有任何 C38 写入。M 码是否等待"
+            "动作完成必须按本机规格决定，不能按 M 号猜；无论等待还是非等待，"
+            "固定 MST 框架都需要 A050/A051 和 C038=A050，否则 CNC 无法按"
+            "固定时序完成当前单节。",
             program=None,
             networks=[],
         )
@@ -1199,11 +2130,12 @@ def lint_change(
     *,
     source_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Axis, resource, and same-action style checks for a change document."""
+    """Axis, resource, and readability checks for a change document."""
 
+    usage = change_usage(change)
     issues = _axis_issues(change) + _resource_issues(
         change,
-        change_usage(change),
+        usage,
         require_declaration=False,
     )
     operations = change.get("operations")
@@ -1213,6 +2145,9 @@ def lint_change(
                 continue
             networks = operation.get("networks")
             if isinstance(networks, list):
+                issues.extend(
+                    _readability_issues(networks, f"OP{index}", usage)
+                )
                 issues.extend(
                     _same_action_split_issues(networks, f"OP{index}")
                 )
@@ -1655,6 +2590,7 @@ def lint_plan(
     programs = plan.get("programs")
     if not isinstance(programs, list):
         programs = []
+    usage = plan_usage(plan)
 
     issues.extend(_program_title_issues(programs))
 
@@ -1665,6 +2601,9 @@ def lint_plan(
         networks = program.get("networks")
         if not isinstance(networks, list):
             continue
+        issues.extend(
+            _readability_issues(networks, program_name, usage)
+        )
 
         previous: (
             tuple[
@@ -1681,6 +2620,76 @@ def lint_plan(
             if not isinstance(network, dict):
                 continue
             network_id = f"N{index:04d}"
+            if isinstance(network.get("branches"), list):
+                previous = None
+                for branch_index, (condition, actions) in enumerate(
+                    _network_segments(network),
+                    start=1,
+                ):
+                    label = f"支路 {branch_index} "
+                    unsupported_gates = [
+                        op
+                        for op in _condition_gate_ops(condition)
+                        if op not in GATE_OPS
+                    ]
+                    if unsupported_gates:
+                        issues.append(
+                            _issue(
+                                "gate_action_not_allowed",
+                                "error",
+                                f"{network_id} {label}的 condition.gate 含不支持的"
+                                f"指令（{', '.join(unsupported_gates)}）；"
+                                "只有 TIM/CT 可以在条件中间",
+                                program=program_name,
+                                networks=[network_id],
+                            )
+                        )
+                        continue
+                    try:
+                        condition_width = _condition_width(condition)
+                    except LadError as exc:
+                        issues.append(
+                            _issue(
+                                "invalid_condition",
+                                "error",
+                                f"{network_id} {label}条件无法规范化：{exc}",
+                                program=program_name,
+                                networks=[network_id],
+                            )
+                        )
+                        continue
+                    action_widths = {
+                        _action_width(action)
+                        for action in actions
+                        if isinstance(actions, list)
+                    }
+                    has_gate = _condition_has_gate(condition)
+                    action_start = 8 if 2 in action_widths else 9
+                    if has_gate and condition_width > action_start:
+                        issues.append(
+                            _issue(
+                                "gate_condition_too_wide",
+                                "error",
+                                f"{network_id} {label}含串联功能块，条件宽 "
+                                f"{condition_width} 列，超过第 {action_start} 列"
+                                "的动作起点；共享前缀分支也不能展开复制功能块",
+                                program=program_name,
+                                networks=[network_id],
+                            )
+                        )
+                    elif condition_width > action_start:
+                        issues.append(
+                            _issue(
+                                "prefixed_condition_too_wide",
+                                "error",
+                                f"{network_id} {label}的条件宽 "
+                                f"{condition_width} 列，超过第 {action_start} 列"
+                                "的动作起点；缩短 prefix 或支路条件",
+                                program=program_name,
+                                networks=[network_id],
+                            )
+                        )
+                continue
             widths = _network_widths(network)
 
             unsupported_gates = [
@@ -1872,7 +2881,6 @@ def lint_plan(
 
         issues.extend(_same_action_split_issues(networks, program_name))
 
-    usage = plan_usage(plan)
     issues.extend(_axis_issues(plan))
     issues.extend(_axis_usage_issues(plan))
     issues.extend(_mcode_issues(plan, usage))

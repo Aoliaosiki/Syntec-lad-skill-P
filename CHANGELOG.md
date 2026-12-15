@@ -1,6 +1,66 @@
 # Changelog
 
-## 0.3.11 - 2026-12-09
+## 0.3.12 - 2026-12-15
+
+### Added
+
+- 新增 `references/plan-patterns.md`：用原生 `syntec-lad-plan/v1` JSON 说明
+  启保停、同条件多动作、同一动作多触发源、共享前缀分支、定时门、M 码、
+  镜像整理和批注/资源分层，并标明手册、原生实测、现场约定和推断口径。
+- Plan network 新增 `prefix` + `branches` 形状。不同动作共享连续前置条件
+  时可只画一次前缀，每个 branch 保留自己的条件和动作母线，且支持分支内部
+  再嵌套 `any` 和并行动作。普通 `condition` + `actions` 形状保持兼容。
+- `plan-lint` 新增 `condition_not_factored`，对可通过等价提公共项减少重复
+  触点的条件给出 `suggested_condition`，只提示不自动改 plan。
+- `plan-lint` 新增 `redundant_mirror_network`：上一行普通 OUT 驱动中间位、
+  下一行只用该位搬运动作，且确认唯一写入、无 gate/流程/边沿风险时提示合并。
+- `plan-lint` 新增 `shared_prefix_split_network`、`network_comment_not_concise`、
+  `network_shape_invalid`、`prefixed_layout_not_supported`，覆盖新网络形状、
+  批注简洁度和可共享前缀的可读性问题。
+- `resources[].symbol` 现在由 `build` 编译成 type-4 元件短批注；
+  `purpose/note` 组成同一记录的长说明，`plan.variables` 同地址项仍优先。
+- `change.resources` 在 patch 后为缺失的地址追加 type-4 批注，不覆盖文件中
+  已有同地址批注。
+- 新增 `references/plc-principles.md`：从官方资料和实机样例蒸馏信号方向、
+  扫描/边沿语义、因果顺序、急停链、`S029/R1/C038` M/S/T 握手、连续
+  JOG/HOME C 位和 `TM/CT/JSR` 基础语义；生成任何新逻辑前强制阅读。
+- `mcode-patterns.md` 补充等待型/非等待型的判定依据、主轴与夹刀示例和
+  M+G 规则；明确 `C038` 必须由独立 MST 就绪状态驱动，不能拿译码请求位
+  直接导通。
+- 修正 M 码等待判定：是否等待由本机规格、实际完成条件和反馈点决定，
+  不按 M 编号硬编码；移除 `plan-lint` 的 `WAIT_M_CODES` 固定名单，
+  有 M 码译码但缺少 `C038` 握手时统一阻断。
+- 将 M 码新程序规则收紧为项目固定大框架：`A000` 开机 PLS、一条 `S029`
+  公共前缀加 `R1` 并联直接译码、`A070` 仅表示无等待型 M 码、固定
+  `A050/A051` 状态式、`C038` 只由 `A050` 直接驱动；删除
+  `S029 -> PLS A001`、四旗标、`A308/A309/A310` 等写法作为新程序推荐的
+  口径，仅保留为旧机读图兼容资料。
+- `plan-lint` 新增 `mcode_c38_forced_on`、`mcode_state_machine_missing`、
+  `mcode_c38_driven_by_decode`、`mcode_fixed_framework_missing`，并把
+  `mcode_decode_without_s029`、
+  `mcode_wait_without_c38` 升级为阻断级 error。
+- 急停写法修正为 `现场急停输入 → C036 → CNC 未就绪 → PLC 锁存/报警`
+  的因果链；一键回零明确区分“按钮只启动一次”和 `C006/C008/C010`
+  运动期间必须保持的连续命令电平。
+
+### Changed
+
+- `lint_change` 复用网络形状、条件因式分解、镜像、共享前缀、批注和资源
+  检查，不再只检查地址权限；网络公共检查与完整 plan 使用同一实现。
+- `plan-lint` 的分支检查、M 码/资源使用收集均适配新网络形状。
+- 文档统一网络批注与资源批注的分层：图上第一行保持短标题，来源、占位、
+  完整互锁和长解释写入 `resources.purpose/note`、程序批注或交付说明。
+
+### Tests
+
+- 新增共享前缀普通支路、分支内嵌套 `any` + 并行动作的原生 LadDLL 验证。
+- 新增 resources type-4 生成、change 追加批注、条件因式分解、镜像网络、
+  change 可读性复用和 P4 形状单测。
+- 新增 M 码缺 `S029`、无状态 `C038`、由译码请求位反相驱动 `C038`、
+  固定 `A000/A050/A051/A070` 骨架通过、缺少关键支路及替代状态机被阻断等
+  测试。
+
+## 0.3.11p - 2026-12-09
 
 ### Added
 

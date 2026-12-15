@@ -40,6 +40,13 @@ R200 \t 润滑累计次数 \t 掉电保持，满 500 次提示保养
 - 补充说明写「谁的信号、什么条件、掉不掉电」，不要复述指令；
 - 写完过 `zhconv` 转繁体，再写入。
 
+原生 plan 不需要手写 type-4 记录：在 `resources[]` 给接口地址填 `symbol`，
+在 `purpose` / `note` 填说明，`build` 会生成一条
+`地址 \t symbol \t purpose；note`。`plan.variables` 同地址项的非空字段
+优先，空字段可由 `resources.symbol/purpose/note` 补齐；`symbol` 为空时
+不会用一句长用途冒充图上短名。修改现有 `.lad` 时，
+`change.resources` 只会为缺失地址追加 type-4，不覆盖已有批注。
+
 长度判断：
 
 | 情况 | 写法 |
@@ -81,6 +88,12 @@ R200 \t 润滑累计次数 \t 掉电保持，满 500 次提示保养
 程序头是 `comment_coverage` 判 L2 的唯一客观依据：
 程序记录范围内存在任意 type-1 或 type-3 注释即视为有头：
 编译器给 MAIN 写 ct=1，给子程序写 ct=3，两者都占一行。
+
+network 的 `comment` 也按同样的“短标题 + 长说明分离”处理：第一行只留
+动作或功能短标题（建议不超过 20 字），不把占位来源、改写步骤、完整
+互锁推导或现场长句放在这里。长解释写到 `resources[].purpose/note`、
+程序批注后续行或交付说明。`plan-lint` 对明显过长的网络标题报
+`network_comment_not_concise`，但不会把真正简短的名词短语判错。
 
 `plan-lint` 会检查子程序标题：缺失、超过 20 字、开头或结尾带 `(1)`/`(9)`/`1.` 序号、
 含 `，。；！？、`，或没有 `【分类】-` 前缀都会给出警告；

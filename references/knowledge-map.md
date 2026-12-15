@@ -14,13 +14,16 @@ entire knowledge base for a simple record inspection.
 
 | Task | Read first |
 |---|---|
+| Understand signal direction, scan timing, causal order, M/S/T, emergency stop, or HOME/JOG semantics | `plc-principles.md` |
 | Choose an R zone, check retain/bit access, or explain `@`/`R@R` | `register-map.md` |
 | Pick or verify an address | `panming/address-map.md` |
 | Look up a known C/S/R address | run `syntec-lad lookup <address>` or read `panming/address-index.md` |
 | Write a contact, coil, timer, counter, compare, or flow block | `panming/element-grammar.md` |
 | Design a common circuit | `panming/patterns.md` |
+| Turn a circuit into canonical `syntec-lad-plan/v1`, factor repeated conditions, or use `prefix/branches` | `plan-patterns.md` |
 | Implement lubrication, hydraulic, chip conveyor, coolant, tool magazine, or M code | `panming/function-library.md` |
 | Write an M-code decode, wait/non-wait output, or `C38` handshake | `mcode-patterns.md` |
+| Design or review one-key homing and continuous JOG commands | `plc-principles.md` then `mcode-patterns.md` only if M codes are involved |
 | Follow real-machine layout and naming conventions | `panming/project-conventions.md` |
 | Encode or check Chinese comments | `panming/comment-encoding.md` |
 | Inspect raw record layout | `panming/lad-format.md` |
@@ -36,18 +39,21 @@ entire knowledge base for a simple record inspection.
 ## Required order before writing
 
 1. Run `inspect` on the native file. Do not infer record boundaries.
-2. Check the address class and write authority in `panming/address-map.md`.
+2. Read `plc-principles.md` and write down the causal chain, level/edge
+   semantics, completion feedback, and reset/fault exits before choosing
+   elements. Do not draw a cause and its result as unrelated parallel outputs.
+3. Check the address class and write authority in `panming/address-map.md`.
    For `R`, use `register-map.md` or run `lookup R2050` to get the zone,
    owner, retain, bit-access, and conditional Pr requirements.
-3. If the request matches a known circuit, read the relevant pattern or
+4. If the request matches a known circuit, read the relevant pattern or
    function-library section.
-4. Ask for every missing I/O point, register, timer, counter, preset, and
+5. Ask for every missing I/O point, register, timer, counter, preset, and
    interlock relationship.
-5. Run `resources` on an existing file, or draft the resource table for a new
+6. Run `resources` on an existing file, or draft the resource table for a new
    one; record confirmed rows in `plan.resources`.
-7. Draft a reviewed JSON plan/change.
-8. Build or patch a new output and validate it with the native SDK.
-9. Run `comments` and state the Confluence evidence level.
+8. Draft a reviewed JSON plan/change.
+9. Build or patch a new output and validate it with the native SDK.
+10. Run `comments` and state the Confluence evidence level.
 
 ## Source hierarchy
 

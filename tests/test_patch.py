@@ -33,6 +33,63 @@ class PatchTests(unittest.TestCase):
     def _first_candidate(self) -> dict:
         return self.inspection["network_candidates"][0]
 
+    def test_change_resources_append_missing_type4_comments(self) -> None:
+        document = compile_plan(
+            {
+                "schema": "syntec-lad-plan/v1",
+                "programs": [
+                    {
+                        "name": "MAIN",
+                        "networks": [
+                            {
+                                "condition": {"contact": "I000"},
+                                "actions": [{"op": "OUT", "operand": "O000"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        candidate = inspect_document(document)["network_candidates"][0]
+        change = {
+            "schema": CHANGE_SCHEMA,
+            "base_sha256": document.sha256,
+            "resources": [
+                {
+                    "addr": "I000",
+                    "source": "user",
+                    "symbol": "启动按钮",
+                },
+                {
+                    "addr": "O001",
+                    "source": "user",
+                    "symbol": "运行灯",
+                },
+            ],
+            "operations": [
+                {
+                    "op": "replace",
+                    "record_start": candidate["record_start"],
+                    "record_end": candidate["record_end"],
+                    "expected_sha256": candidate["sha256"],
+                    "networks": [
+                        {
+                            "condition": {"contact": "I000"},
+                            "actions": [{"op": "OUT", "operand": "O001"}],
+                        }
+                    ],
+                }
+            ],
+        }
+        result = apply_change_plan(document, change)
+        comments = {
+            comment["name"]: comment
+            for comment in result.variable_comments
+        }
+        self.assertEqual(comments["I000"]["short"], "启动按钮")
+        self.assertEqual(comments["O001"]["short"], "运行灯")
+        self.assertEqual(inspect_document(result)["integrity"]["issues"], [])
+
     def _multi_row_candidate(self) -> dict:
         return next(
             candidate

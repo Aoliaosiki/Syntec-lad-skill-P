@@ -23,7 +23,7 @@ interlock relationship.
 
 ## Edition
 
-This is the public edition (`0.3.11`). PLC-axis generation (`AX MOVE` /
+This is the public edition (`0.3.12`). PLC-axis generation (`AX MOVE` /
 `AX RUN` / `AX STOP`) is hard-prohibited here and axis records are rejected at
 plan time.
 
@@ -123,16 +123,23 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
 
 2. **Consult the knowledge layer.**
 
+   - **PLC signal direction, scan semantics, causal order, M/S/T handshake,
+     emergency-stop sequencing, and HOME/JOG level rules:
+     `references/plc-principles.md`.** Read this before designing any new PLC
+     logic or changing safety, M-code, homing, axis, or state-machine logic.
    - Address class, write authority, C/S/R meaning: `references/panming/address-map.md`
    - R zone choice, retain, bit access, `@`/`R@R` mapping: `references/register-map.md`
    - Exact C/S/R lookup: `python $LadCli lookup C6` or `references/panming/address-index.md`
    - Contacts, coils, timers, counters, compare, flow: `references/panming/element-grammar.md`
    - Common circuits: `references/panming/patterns.md`
+   - Canonical native plan shapes, factoring, shared prefix and mirror rules:
+     `references/plan-patterns.md`
    - Lubrication, hydraulic, chip conveyor, coolant, tool magazine, M code:
      `references/panming/function-library.md`
    - Real-machine layout and naming conventions: `references/panming/project-conventions.md`
    - R512~R1023 permissions: `references/panming/R512-R1023-权限表.md`
-   - M-code `S29/R1/C38` handshake and wait/non-wait patterns:
+   - M-code fixed `A000/A050/A051/A070 + S029/R1/C038` framework and
+     wait/non-wait patterns:
      `references/mcode-patterns.md`
 
    Use `references/knowledge-map.md` to choose the smallest relevant file.
@@ -141,7 +148,32 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
    whether the ladder may write it, whether it survives power-off, whether
    `Rxxx.y` is legal, and which Pr condition applies to conditional zones.
 
-3. **Plan resources before drawing, for new files and edits alike.**
+3. **Check the logic model before drawing.**
+
+   - Do not translate a prose requirement directly into coils. State the signal
+     direction, scan semantics, cause/effect order, completion feedback, reset
+     path, and fault path first.
+   - Emergency stop is a causal chain: field safety input → `C036` → CNC
+     not-ready → PLC not-ready latch/alarm as required. Never draw "PLC not
+     ready" and `C036` as unrelated parallel outputs.
+   - `C006/C008/C010` and the other JOG `C` bits are **continuous level
+     commands**. A one-key home button may be edge-triggered or latched once,
+     but the active axis `C` bit must remain ON for the motion interval and be
+     removed by completion `S016/S017/S018`, timeout, reset, or emergency stop.
+     Never replace a JOG `C` bit with `PLS`.
+   - Every new M-code program uses the project's fixed MST skeleton in
+     `references/mcode-patterns.md`, not merely an equivalent state machine:
+     `A000` first-scan PLS; one shared `S029` prefix with parallel `R1`
+     compares directly driving the M decode bits; `A070` as the logical NOT
+     of waiting-M decode bits only (never non-waiting M codes and never an
+     alarm); fixed `A050` ready and `A051` execute equations; and
+     `C038 = A050` with no extra condition. Do not replace this with
+     `S029 -> PLS A001`, per-M latches, `A308/A309/A310`, four-flag logic,
+     or another equivalent state machine. Those structures are only for
+     reading or minimally maintaining legacy programs. `C038` must never be
+     driven directly by a decode/request bit.
+
+4. **Plan resources before drawing, for new files and edits alike.**
 
    ```powershell
    python $LadCli resources .\source.lad --io .\io-points.csv
@@ -157,6 +189,13 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
    missing I/O point, register, timer, counter, preset, and interlock
    relationship. Do not substitute a plausible-looking address. See
    `references/resource-planning.md`.
+
+   For every interface point that a reader must identify, put a 4~10
+   character noun phrase in `resources[].symbol`; `purpose` explains when it
+   acts, and `note` holds the longer source/Pr/waiver detail. `build` emits a
+   type-4 comment from `symbol + purpose/note`, so do not repeat the same
+   long explanation in every network comment. Non-empty `plan.variables`
+   fields have precedence; an empty field can be filled from `resources`.
 
    For conditional R zones, the `note` must state the enabling condition:
    `R2050~R2090` → `Pr3810=0/1`; `R2100~R3100` → `Pr3228=0/1`;
@@ -179,12 +218,12 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
    validation. Do not bypass the gate or edit raw axis records. Stop and tell
   the user that this edition does not support PLC-axis generation.
 
-4. **Select and adapt a structure.** If the request matches a pattern or
+5. **Select and adapt a structure.** If the request matches a pattern or
    function-library section, adapt the structure, not the machine-specific
    addresses. Keep the upstream provenance labels: manual, editor/real-machine
    observation, inference, or single-machine habit.
 
-5. **Create one reviewed JSON document.**
+6. **Create one reviewed JSON document.**
 
    - New file: `syntec-lad-plan/v1`
    - Existing file: `syntec-lad-change/v1` with `base_sha256` and the exact
@@ -195,8 +234,10 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      errors, and writes to `R81`~`R100`/`R8000`~`R8255`/`I`/`S` as
      `resource_readonly_write`.
    - `syntec-lad-change/v1` takes the same `resources` array. `plan-lint`
-     accepts change documents and checks only the resource rules, and `patch`
-     refuses to run when that gate fails (`--allow-unverified` overrides).
+     accepts change documents and reuses resource, condition-factoring,
+     mirror-network, shared-prefix, network-shape and comment-conciseness
+     checks; `patch` refuses errors (and the existing verified-resource gate)
+     unless `--allow-unverified` is explicitly passed.
    - Subprogram names are identifiers, not descriptions: `name` must be 1~6
      ASCII letters/digits (`1`, `MAG1`). The first line of `comment` is the
      tree title and must be `【分类】-短主题` (for example
@@ -226,9 +267,11 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      {"contact": "A365"}]}]}`. The common prefix is drawn once and the
      branches share left/right buses. Do not emit two networks that repeat
      the prefix; `plan-lint` reports `same_action_split_network`.
-   - If **different** actions merely share a prefix, do not invent an
-     intermediate `A` relay: keep separate networks unless the user supplies
-     a reviewed scratch address.
+   - If **different** actions share the same contiguous prefix, do not invent
+     an intermediate `A` relay. Use one network with `prefix` and `branches`;
+     the prefix is drawn once and each branch keeps its own condition/action
+     bus. Do not cross a gate, flow action, or execution-order boundary when
+     sharing that prefix.
    - A timer/counter that must run **before** the final output belongs in
      the condition, not in `actions`:
      `{"all": [{"contact": "I000"}, {"gate": {"op": "TIM", ...}},
@@ -254,6 +297,19 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      series string or keep those networks separate. `JMP`/`JSR`/`MSG` are
      flow actions and must stay in their own rows; `plan-lint` reports them as
      `flow_action_not_mergeable`.
+     It also reports high-confidence readability problems without rewriting:
+     `condition_not_factored` (public series conditions repeated inside OR
+     terms), `redundant_mirror_network` (an immediately repeated ordinary
+     OUT used only to drive safe outputs), `shared_prefix_split_network`
+     (different actions sharing a contiguous conjunction), and
+     `network_comment_not_concise` (a network title written as a field
+     sentence). Review the logic before accepting a suggestion: edge pulses,
+     SET/RST state, gates, flow, external writers, and scan order are
+     semantic boundaries.
+   - Keep the first line of a network `comment` as a short noun/action title
+     (prefer <=20 characters). Put placeholder/source instructions, full
+     interlocks and long explanations in resource `purpose/note`, later
+     program-comment lines, or the delivery note.
    - `build` performs the same merge automatically before compiling and prints
      `normalized: merged N adjacent network(s)`; `--no-normalize` keeps the
      original rows. It also runs the `plan-lint` gate: errors and the
@@ -262,7 +318,7 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      block generation. Use `--allow-unverified` only when the user explicitly
      accepts an unreviewed plan, and `--strict` to block every warning.
 
-6. **Generate a new output by default.**
+7. **Generate a new output by default.**
 
    ```powershell
    python $LadCli plan-lint .\plan.json
@@ -274,11 +330,11 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
    creates a timestamped `.bak` and writes through a same-directory temporary
    file.
 
-7. **Run both validation gates.** Do not report success unless the output
+8. **Run both validation gates.** Do not report success unless the output
    includes both `parser readback: PASS` and `native syntax: PASS`
    (`error_count == 0`).
 
-8. **Run independent checks.**
+9. **Run independent checks.**
 
    ```powershell
    python $LadCli validate .\generated.lad
@@ -292,14 +348,14 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
    build, because fabricated comments are worse than none. Follow
    `references/comment-policy.md` when filling the gaps.
 
-9. **Report the delivery evidence.** Include absolute input/output paths,
+10. **Report the delivery evidence.** Include absolute input/output paths,
    source/output SHA256, record counts, native result, changed record ranges,
    and any `.bak` or `.LC` sidecar handling. Also state the cloud level:
    `L2` only when Atlassian MCP actually returned a page version, `L1+` for
    local snapshots only, `L1` when nothing was verified. Never omit the
    offline line — write `未联网云端验证` instead of silence.
 
-10. **Open for human review only.** `open` starts `MLCEdit.exe -f <file>`.
+11. **Open for human review only.** `open` starts `MLCEdit.exe -f <file>`.
     It is not a syntax check and must not lead to UI automation or a CNC
     upload.
 
@@ -363,17 +419,32 @@ They are not this SDK's JSON schema. Translate the circuit structure into
 - Use `A` for internal flags, `C` for CNC commands, `S` for read-only status,
   and `R` for numeric data. Do not use `R50.x` as a substitute for `A`.
 - Do not write parameters into `R81`~`R100`; change `3401`~`3420` instead.
-- M codes are not a bare `CMPE R1` coil. Decode only while `S029` is ON;
-  `R1` is the M number. Non-wait M codes leave `C38` ON; wait M codes must
-  pull `C38` low during execution and restore it only after the real
-  completion condition. If that M code ever needs to wait for a G-code move
-  anywhere in the part program, gate its decode with `S030`; M05/M19 are the
-  common examples. The official MSD uses `A50` ready / `A51` executing /
-  `A70` no-wait; a verified machine branch may use different addresses.
-  Preserve the original `C38` branch byte-for-byte and only change the action
-  and completion condition for new M/T codes. The `A050/A051/A052/A101/A188`
-  combination seen in one case is not a universal Syntec template. See
-  `references/mcode-patterns.md`.
+- M codes are not a bare `CMPE R1` coil and are not an open-ended state-machine
+  choice. Follow the fixed project skeleton in `references/mcode-patterns.md`:
+  `A000` first-scan PLS; a single `S029` common-prefix decode network with
+  parallel `R1` compares and direct `OUT` to the M decode bits; `A070` =
+  AND of negated waiting-M decode bits only; `A050` = `A000 | (A050 & !A051)
+  | (A051 & (C036 | C037 | S032 | A070 | each waiting decode bit & its real
+  completion))`; `A051 = (A050 & S029) | (A051 & !A050)`; and
+  `C038 = A050` directly. Whether an M code waits is a per-machine
+  specification decision, never inferred from the M number; classify each
+  code from the required completion condition and available feedback.
+  If the specification does not require waiting and provides no completion
+  signal, use non-waiting logic and state that assumption; do not invent a
+  feedback input. If an M code must wait for a G-code move,
+  add `S030` only where the machine specification requires it. Never use
+  `S029 -> PLS A001`, per-M latches, four-flag logic, `A308/A309/A310`, or
+  a single-machine `A052/A101/A188` branch for a new program. Preserve those
+  only when minimally maintaining the legacy program that already uses them.
+  See `references/mcode-patterns.md`.
+- The fixed M-code framework is a build gate, not optional style.
+  `plan-lint` blocks `mcode_decode_without_s029`, `mcode_wait_without_c38`,
+  `mcode_c38_forced_on`, `mcode_state_machine_missing`,
+  `mcode_c38_driven_by_decode`, and `mcode_fixed_framework_missing`.
+  See `references/plc-principles.md` and `mcode-patterns.md`.
+- JOG/home commands are level-sensitive. `PLS C006/C008/C010` is an invalid
+  one-key-home shortcut; it removes the command after one scan. Keep the
+  process-start edge/latch separate from the active-motion C-bit level.
 - Comments must use the editor-compatible cp950/Big5 traditional form. Write
   three layers: element comment, function-section comment, and program header.
 - Do not hand-build `.lad` bytes when the SDK is unavailable. Install the
@@ -507,6 +578,7 @@ question marks under cp950.
 
 | Need | Read |
 |---|---|
+| Signal direction, scanning, cause/effect order, M/S/T, E-stop, HOME/JOG | `references/plc-principles.md` |
 | Address class, C/S/R tables, permissions | `references/panming/address-map.md` |
 | Exact address lookup | `python $LadCli lookup <address>` |
 | Contact/coil/timer/counter/compare/flow grammar | `references/panming/element-grammar.md` |

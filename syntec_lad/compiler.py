@@ -809,6 +809,153 @@ def _compile_tree_rows(
     return [row.render() for row in layouts]
 
 
+def _validate_parallel_actions(actions: list[Action]) -> int:
+    """Return the common action start column for one action group."""
+
+    if not actions:
+        raise LadValidationError("network requires at least one action")
+    action_start = min(action.action_slot for action in actions)
+    merged = len(actions) > 1
+    if merged and any(action.op in FLOW_OPCODES for action in actions):
+        raise LadUnsupportedError(
+            "flow actions cannot share a parallel action bus"
+        )
+    for action in actions:
+        if action.action_slot == action_start:
+            continue
+        if action.action_slot == action_start + 1 and action.width == 1:
+            continue
+        raise LadUnsupportedError(
+            "parallel actions must share one action bus"
+        )
+    return action_start
+
+
+def _place_action_group(
+    layouts: list[RowLayout],
+    actions: list[Action],
+    *,
+    row_offset: int,
+    encoding: str,
+) -> None:
+    action_start = _validate_parallel_actions(actions)
+    for index, action in enumerate(actions):
+        unit = _make_action_unit(action, encoding)
+        row = layouts[row_offset + index]
+        if action.action_slot == action_start:
+            row.place(action_start, unit, "ACTION")
+        else:
+            row.place(action_start, make_line_cell(), "LINE")
+            row.place(action_start + 1, unit, "ACTION")
+    if len(actions) > 1:
+        _apply_bus(
+            layouts,
+            action_start,
+            row_offset,
+            row_offset + len(actions) - 1,
+        )
+
+
+def _compile_prefixed_branches_rows(
+    prefix: ConditionNode,
+    branches: list[tuple[ConditionNode, list[Action]]],
+    *,
+    encoding: str,
+) -> list[bytes]:
+    """Draw one shared prefix followed by branches with different actions.
+
+    The prefix occupies the left side once. A bus at its right edge feeds each
+    branch's condition tree. Each branch keeps its own action bus, so actions
+    with different operands are not accidentally tied into one parallel group.
+    """
+
+    if not branches:
+        raise LadValidationError("prefixed network requires at least one branch")
+    prefix_layout = _layout_condition_node(prefix)
+    layouts: list[RowLayout] = []
+    branch_offsets: list[int] = []
+    last_prefix_row = prefix_layout.height - 1
+    for condition, actions in branches:
+        condition_layout = _layout_condition_node(condition)
+        action_start = _validate_parallel_actions(actions)
+        condition_end = prefix_layout.width + condition_layout.width
+        if condition_end > action_start:
+            raise LadUnsupportedError(
+                f"shared-prefix branch needs {condition_end} condition columns "
+                f"but actions start at column {action_start}"
+            )
+        branch_height = max(condition_layout.height, len(actions))
+        if branch_height > 64:
+            raise LadUnsupportedError("branch needs more than 64 rows")
+        branch_offsets.append(len(layouts))
+        last_prefix_row = max(
+            last_prefix_row,
+            branch_offsets[-1] + condition_layout.height - 1,
+        )
+        layouts.extend(RowLayout() for _ in range(branch_height))
+
+    if len(layouts) < prefix_layout.height:
+        layouts.extend(
+            RowLayout() for _ in range(prefix_layout.height - len(layouts))
+        )
+
+    for row, column, leaf in prefix_layout.leaves:
+        layouts[row].place(column, _make_leaf_unit(leaf, encoding), leaf.kind)
+    for row, column in prefix_layout.lines:
+        layouts[row].place(column, make_line_cell(), "LINE")
+
+    for (condition, actions), offset in zip(branches, branch_offsets):
+        condition_layout = _layout_condition_node(condition)
+        condition_end = prefix_layout.width + condition_layout.width
+        action_start = _validate_parallel_actions(actions)
+        for row, column, leaf in condition_layout.leaves:
+            layouts[offset + row].place(
+                prefix_layout.width + column,
+                _make_leaf_unit(leaf, encoding),
+                leaf.kind,
+            )
+        for row, column in condition_layout.lines:
+            layouts[offset + row].place(
+                prefix_layout.width + column,
+                make_line_cell(),
+                "LINE",
+            )
+        if condition_end < action_start:
+            layouts[offset].fill_lines(condition_end, action_start - 1)
+        for column, top_row, bottom_row in condition_layout.buses:
+            if column == 0:
+                # The shared prefix bus at this boundary already feeds every
+                # branch row. Re-stamping the branch's own left-edge bus
+                # would OR incompatible LD/RD flags onto the same cells.
+                continue
+            _apply_bus(
+                layouts,
+                prefix_layout.width + column,
+                offset + top_row,
+                offset + bottom_row,
+            )
+
+        _place_action_group(
+            layouts,
+            actions,
+            row_offset=offset,
+            encoding=encoding,
+        )
+
+    for column, top_row, bottom_row in prefix_layout.buses:
+        if column in (0, prefix_layout.width):
+            continue
+        _apply_bus(layouts, column, top_row, bottom_row)
+    if prefix_layout.width > 0 and last_prefix_row > 0:
+        _apply_bus(
+            layouts,
+            prefix_layout.width,
+            0,
+            last_prefix_row,
+        )
+    return [layout.render() for layout in layouts]
+
+
 def _compile_factored_rows(
     elements: list[list[list[Leaf]]],
     action: Action,
@@ -988,6 +1135,43 @@ def _compile_network_rows(
     encoding: str,
     layout: str = "auto",
 ) -> list[bytes]:
+    branches_raw = network.get("branches")
+    if branches_raw is not None:
+        if "actions" in network or "condition" in network:
+            raise LadValidationError(
+                "network cannot mix actions/condition with prefix/branches"
+            )
+        if not isinstance(branches_raw, list) or not branches_raw:
+            raise LadValidationError(
+                "network.branches must be a non-empty array"
+            )
+        layout_mode = str(network.get("layout", layout)).lower()
+        if layout_mode != "auto":
+            raise LadUnsupportedError(
+                "prefix/branches networks only support layout 'auto'"
+            )
+        prefix = _parse_condition_node(network.get("prefix"))
+        branches: list[tuple[ConditionNode, list[Action]]] = []
+        for branch in branches_raw:
+            if not isinstance(branch, dict):
+                raise LadValidationError("each branch must be an object")
+            actions_raw = branch.get("actions")
+            if not isinstance(actions_raw, list) or not actions_raw:
+                raise LadValidationError(
+                    "each branch requires at least one action"
+                )
+            branches.append(
+                (
+                    _parse_condition_node(branch.get("condition")),
+                    [_parse_action(value) for value in actions_raw],
+                )
+            )
+        return _compile_prefixed_branches_rows(
+            prefix,
+            branches,
+            encoding=encoding,
+        )
+
     condition = _parse_condition_node(network.get("condition"))
     has_gate = _condition_contains_gate(condition)
     actions_raw = network.get("actions")
@@ -1149,6 +1333,81 @@ def _build_records(plan: dict[str, Any], encoding: str) -> list[bytes]:
     return records
 
 
+def _variable_key(value: Any) -> str:
+    text = str(value or "").strip().upper().removeprefix("@")
+    match = re.fullmatch(
+        r"(I|O|A|C|S|TM|CT|R)([0-9]{1,5})(?:\.([0-9]{1,2}))?",
+        text,
+    )
+    if not match:
+        return text
+    bit = f".{int(match.group(3)):02d}" if match.group(3) is not None else ""
+    return f"{match.group(1)}{int(match.group(2))}{bit}"
+
+
+def _variable_comment_entries(plan: dict[str, Any]) -> list[dict[str, str]]:
+    """Combine explicit variables with short comments from plan.resources."""
+
+    variables = plan.get("variables", [])
+    if variables is None:
+        variables = []
+    if not isinstance(variables, list):
+        raise LadValidationError("plan.variables must be an array")
+    result: list[dict[str, str]] = []
+    seen: dict[str, int] = {}
+    for variable in variables:
+        if not isinstance(variable, dict):
+            raise LadValidationError("each variable must be an object")
+        entry = {
+            "name": str(variable.get("name", "")).strip(),
+            "short": str(variable.get("short", "")).strip(),
+            "long": str(variable.get("long", "")).strip(),
+        }
+        if not entry["name"]:
+            raise LadValidationError("variable comment name cannot be empty")
+        key = _variable_key(entry["name"])
+        if key in seen:
+            continue
+        seen[key] = len(result)
+        result.append(entry)
+
+    resources = plan.get("resources", [])
+    if resources is None:
+        resources = []
+    if not isinstance(resources, list):
+        raise LadValidationError("plan.resources must be an array")
+    for resource in resources:
+        if not isinstance(resource, dict):
+            continue
+        address = str(resource.get("addr", "")).strip()
+        symbol = str(resource.get("symbol", "")).strip()
+        if not address or not symbol:
+            continue
+        key = _variable_key(address)
+        if key in seen:
+            existing = result[seen[key]]
+            purpose = str(resource.get("purpose", "")).strip()
+            note = str(resource.get("note", "")).strip()
+            long = "；".join(part for part in (purpose, note) if part)
+            if not existing.get("short"):
+                existing["short"] = symbol
+            if not existing.get("long"):
+                existing["long"] = long
+            continue
+        purpose = str(resource.get("purpose", "")).strip()
+        note = str(resource.get("note", "")).strip()
+        long = "；".join(part for part in (purpose, note) if part)
+        result.append({"name": address, "short": symbol, "long": long})
+        seen[key] = len(result) - 1
+    return result
+
+
+def resource_variable_comments(plan: dict[str, Any]) -> list[dict[str, str]]:
+    """Return generated type-4 entries suitable for build or patch."""
+
+    return _variable_comment_entries(plan)
+
+
 def compile_plan(plan: dict[str, Any]) -> LadDocument:
     if not isinstance(plan, dict):
         raise LadValidationError("plan must be a JSON object")
@@ -1163,11 +1422,7 @@ def compile_plan(plan: dict[str, Any]) -> LadDocument:
         raise LadValidationError(f"unknown encoding: {encoding}") from exc
 
     records = _build_records(plan, encoding)
-    variables = plan.get("variables", [])
-    if variables is None:
-        variables = []
-    if not isinstance(variables, list):
-        raise LadValidationError("plan.variables must be an array")
+    variables = _variable_comment_entries(plan)
     doc = LadDocument(records, encoding=encoding)
     doc.append_variable_comments(variables)
     return doc

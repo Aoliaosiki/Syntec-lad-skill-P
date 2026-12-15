@@ -7,19 +7,32 @@
 
 不要凭记忆猜地址类别或工艺结构。先按任务读取最小必要的知识文件：
 
+- **信号方向、扫描/边沿语义、因果顺序、急停、M/S/T、JOG/HOME：
+  `plc-principles.md`**。任何流程/状态机/安全逻辑在写 JSON 前先过本页。
 - 地址类别、权限、C/S/R 含义：`panming/address-map.md`
 - R 分区、保持、位存取、条件 Pr、`@`/`R@R` 映射：`register-map.md`
 - 精确地址：`python $LadCli lookup C6` 或
   `panming/address-index.md`
 - 元件语法：`panming/element-grammar.md`
 - 常用回路：`panming/patterns.md`
+- 原生 plan 写法、化简与共享前缀：`plan-patterns.md`
 - 润滑/液压/排屑/刀库/M 码：`panming/function-library.md`
-- M 码握手与等待型时序：`mcode-patterns.md`
+- M 码固定 `A000/A050/A051/A070` 框架与等待型时序：`mcode-patterns.md`
 - 现场约定和注释：`panming/project-conventions.md`
 - 短地址与 SDK 规范地址：`address-notation.md`
 
 如果知识文件给出的是真机示例，只复用结构，不复用它的具体 I/O、寄存器、
 定时器、预置值或互锁关系。缺失值必须向用户确认。
+
+三条不能靠“化简”删掉的语义：
+
+- 急停必须是 `现场安全输入 → C036 → CNC 未就绪 → PLC 未就绪锁存/报警` 的
+  因果链，不能把急停与未就绪画成两个互不依赖的并联动作。
+- 回零按钮/流程只需启动一次，但 `C006/C008/C010` 是连续寸动电平；运动阶段
+  必须保持，完成 `S016/S017/S018`、超时、复位或急停时撤销。禁止 `PLS C6`。
+- 新 M 码程序固定按 `A000/A050/A051/A070 + S029/R1 + C038=A050` 写。
+  不能只比较 `R1` 直接驱动输出，不能自行换成四旗标或其它等价状态机，
+  也不能用无状态常 ON 的 `C038` 冒充完成。
 
 ## 1. 只处理原生 `.lad`
 
@@ -69,8 +82,9 @@ python .\tools\lad_parser.py .\source.lad --no-write
 ```
 
 `programs` 至少包含一项。`MAIN` 是主程序；普通子程序名必须为 1 到 6 位
-字母或数字。每个 network 必须包含 `actions`，可选 `condition` 和
-`comment`。
+字母或数字。普通 network 必须包含 `actions`，可选 `condition` 和
+`comment`；共享前缀但动作不同的结构写 `prefix` + `branches`，不能与
+`condition/actions` 混用。
 
 子程序的 `comment` 不是长篇说明：第一行是 LadEditor 程序树标题，必须是
 `【分类】-短主题`（建议 ≤20 字，不带序号和句读）；从第二行起才写职责、
@@ -113,8 +127,38 @@ python .\tools\lad_parser.py .\source.lad --no-write
   `{"all": [{"contact": "A381"}, {"any": [{"contact": "A370"},
   {"contact": "A365"}]}]}`。相邻两条 network 驱动同一动作但条件不同，
   `plan-lint` 会报 `same_action_split_network`。
-- 不同动作只是共用前缀时，不要硬拼成一条 network，也不要擅自新增中间
-  继电器；保持多个 network，或使用用户确认过的 A 区中间标志。
+- 不同动作只是共用前缀时，不要把它硬塞进普通的 `condition` + `actions`，
+  也不要擅自新增中间继电器。可以改用 `prefix` + `branches` 网络：
+  `prefix` 只画一次，
+  每个 branch 保留自己的条件和动作；只有相邻、顺序连续且前置条件确实
+  相同时才能这样写。若中间有流程或执行顺序差异，保持多个 network。
+  例：
+  ```json
+  {
+    "prefix": {"all": [{"contact": "A020"}, {"contact": "A023"}]},
+    "branches": [
+      {
+        "condition": {"contact": "I000", "normally": "closed"},
+        "actions": [{"op": "OUT", "operand": "C006"}]
+      },
+      {
+        "condition": {"contact": "I001", "normally": "closed"},
+        "actions": [{"op": "OUT", "operand": "C008"}]
+      }
+    ]
+  }
+  ```
+- 写 network 前先按 `plan-patterns.md` 化简逻辑。`plan-lint` 除跨 network
+  合并外还会检查：
+  - `condition_not_factored`：并联项重复同一组串联条件，可提到 `any` 外；
+  - `redundant_mirror_network`：上一行普通 OUT 驱动一个中间位，下一行只
+    搬运用它驱动安全动作；唯一写入者且宽度允许时建议并入上一行；
+  - `shared_prefix_split_network`：相邻、动作不同但共享前置项，可改
+    `prefix` + `branches`；
+  - `network_comment_not_concise`：网络批注第一行写成现场长句；
+  - `network_shape_invalid` / `prefixed_layout_not_supported`：两种 network
+    形状混用、`branches` 缺项或共享前缀错误使用 `expanded`。
+  这些提示不会自动改 plan；确认逻辑等价后再人工修改。
 
 两种模式逻辑等价；`auto` 的回落顺序是树形布局 → 笛卡尔积因式分解 →
 `expanded`。
@@ -163,12 +207,20 @@ python .\tools\lad_parser.py .\source.lad --no-write
 格式样例见 `examples/demo.plan.json` 和 `examples/mvp.plan.json`。其中的
 地址和预置值全部是占位示例。
 
+`resources[].symbol` 是图上短名。`build` 会把 `symbol` + `purpose/note`
+生成成 type-4 元件批注，因此接口点不需要再在 `variables` 里重复登记；
+已有 `plan.variables` 优先。`purpose` 写清何时驱动/断开，`note` 写选配、
+条件 Pr 或豁免理由，不要把整段说明塞进 network 的第一行。
+
 生成并校验：
 
 ```powershell
 python $LadCli plan-lint .\plan.json
 python $LadCli build .\plan.json .\generated.lad
 python $LadCli build .\plan.json .\generated.lad --strict
+python $LadCli validate .\generated.lad
+python $LadCli lint .\generated.lad
+python $LadCli comments .\generated.lad
 ```
 
 只有 Python 回读和 LadDLL 原生校验都通过后，命令才会输出成功状态。
@@ -226,6 +278,11 @@ SDK 会拒绝以下情况：
 - 只选中跨多个物理记录的注释块的一部分
 
 成功后只会改变目标记录，未修改记录保持原始字节。
+
+`change.resources` 中带 `symbol` 的新接口地址会在 patch 后追加缺失的
+type-4 元件批注；文件里已经存在的同地址批注不会被覆盖。修改网络前同样
+先跑 `plan-lint`，因为 change 会复用条件因式分解、镜像、共享前缀、批注
+和资源检查，而不是只看地址权限。
 
 ## 5. 批量重映射地址
 

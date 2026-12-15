@@ -66,6 +66,12 @@ python scripts/run_syntec_lad.py resources cnc.lad --format csv --output 现状.
 | `owner` | 建议 | 归哪个程序/功能所有 |
 | `note` | 可选 | 现场差异、选配说明 |
 
+`symbol` 不只是给模型看的候选名：`build` 会把它与 `purpose/note` 生成成
+该地址的 type-4 元件批注，贴在图旁和元件表中。`purpose` 写动作语义，
+`note` 写来源、Pr 条件或豁免理由；不要把整句说明塞进 `symbol`。
+`plan.variables` 同地址的非空字段优先于 `resources`，空字段可由
+`resources.symbol/purpose/note` 补齐。
+
 `source` 的判定标准：
 
 - `io-table`：客户 IO 点表里有这一行，地址和描述都能对上；
@@ -90,6 +96,8 @@ python scripts/run_syntec_lad.py resources cnc.lad --format csv --output 现状.
 | `resource_unused` | info | 登记了但没用到 |
 
 `resources` 段缺失时保持旧行为（不报错），但**新建流程必须提供**。
+最终交付仍要跑 `.lad comments`，确认接口类 type-4 覆盖率；生成器只补
+`resources` 或 `variables` 明确提供的短名，不会猜一个空名或截断长句。
 
 ---
 

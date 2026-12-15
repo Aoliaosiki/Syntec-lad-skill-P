@@ -1,6 +1,6 @@
-# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.11）
+# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.12）
 
-[![Version](https://img.shields.io/badge/version-0.3.11-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.12-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-green)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](README.md)
 
@@ -10,14 +10,20 @@
 - 用审阅过的 JSON 计划生成新梯形图，或用哈希锁定的变更修补现有文件。
 - 行内功能块（`condition.gate`）：`TIM`/`CNT*` 可以串在触点之间；
   `MOV`/算术/逻辑是输出指令，固定放在 `actions` 的最右侧。
+- 原生 plan 支持公共前缀 + 不同动作支路（`prefix` + `branches`），共享
+  前置条件只画一次；同一动作的多触发源继续使用条件 `any`。
+- `plan-lint` 检查条件未因式分解、冗余镜像 network、共享前缀拆分、网络
+  批注过长、change 文档复用和 M 码标准握手；`resources[].symbol` 可生成
+  type-4 短批注。
 - 批量重映射 PLC 位地址，避免级联误替换。
 - 调用原厂 32 位 `LadDLL.dll` 做原生语法校验。
 - 内置新代 PLC 工程知识库：8 类元件、C/S/R 地址表、R 分区与权限/保持/
   位存取、`@` 公用变量到 R 的分段映射与 `R@R` 间接寻址、602 条地址索引、12 个工艺模式，
-  以及润滑/液压/排屑/刀库写法库、`S29/R1/C38` 标准 M 码握手。
+  以及润滑/液压/排屑/刀库写法库；新 M 码程序固定使用
+  `A000/A050/A051/A070` 大框架、`S029/R1` 公共前缀译码和 `C038=A050`。
 
 > **本仓库是 [`LipsLee/syntec-lad-skill`](https://github.com/LipsLee/syntec-lad-skill) v0.2.2 的优化版。**
-> 当前版本：`0.3.11`（正式版），仓库：
+> 当前版本：`0.3.12`（正式版），仓库：
 > [`Aoliaosiki/Syntec-lad-skill-P`](https://github.com/Aoliaosiki/Syntec-lad-skill-P)。
 > 本工具不会点击 LadEditor 界面，不会上传 CNC，也不会直接修改控制器。
 
@@ -54,7 +60,7 @@
 | `resources` | 盘点已用/空闲的 I/O、A、C、S、TM、CT、R 地址 | 只出候选，不分配；可选对照 IO 点表 |
 | `comments` | 按级别统计注释覆盖率 | L1 接口点、L2 程序头、L3 长注释 |
 | `cloud-status` | 报告 Confluence 校验级别与快照 | 无证据时明确输出“未联网云端验证” |
-| `plan-lint` | 生成前检查 JSON 计划 | DNF 等价条件、动作母线宽度、流程动作、资源来源与只读区 |
+| `plan-lint` | 生成前检查 JSON 计划 | DNF 等价、条件因式分解、镜像网络、共享前缀、动作母线、批注、资源与只读区 |
 | `discover` | 识别 MB/SB/package 备份结构 | 自动找 `.lad`、`paramext.pxt`、`ParamExt_*.xml`、`AlarmPLC_*.xml`、IO 表 |
 | `crosscheck` | 跨文件四项核对 | 参数表 ↔ 梯图、三语 ↔ 三语、报警位 ↔ 文案、IO 表 ↔ 梯图；可加 `--snapshots` 对照 Confluence 快照 |
 | `lookup` | 查询 602 条 C/S/R 地址索引 | 无命中时回落到参考文档全文检索 |
@@ -400,10 +406,20 @@ python $LadCli plan-lint .\plan.json --output .\plan-lint.json
 | `mergeable_condition_too_wide` | info | 条件宽度超过共用母线起点 |
 | `mixed_action_too_wide` | info | 同一网络混用 1/2 格动作且条件过宽 |
 | `flow_action_not_mergeable` | info | 流程动作不能与其它动作共用母线 |
+| `condition_not_factored` | warning | 并联项重复相同串联条件，可把公共项提到 `any` 外；JSON 中附等价建议 |
+| `redundant_mirror_network` | warning | 上一行普通 OUT 驱动中间位，下一行只用它搬运输出；确认唯一写入且无顺序边界后可合并 |
+| `shared_prefix_split_network` | info | 相邻网络动作不同但共享连续串联项，可改 `prefix` + `branches` |
+| `network_comment_not_concise` | warning | 网络批注第一行写成长句；短标题留在图上，长说明移到资源/程序批注 |
+| `network_shape_invalid` | error | `actions` 与 `prefix/branches` 混用、分支缺动作或缺少 `prefix` |
+| `prefixed_layout_not_supported` | error | 共享前缀网络错误使用 `expanded` |
 | `program_name_invalid` | error | 子程序 `LAB` 名不是 1~6 位 ASCII 字母/数字 |
 | `program_title_missing` / `program_title_too_long` / `program_title_numbered` / `program_title_sentence` / `program_title_without_category` | warning | 程序树标题缺少、超长、带序号、含句读或没有分类前缀 |
-| `mcode_wait_without_c38` | warning | 解码了等待型 M 码，但计划里没有任何 `C38` 写入 |
-| `mcode_decode_without_s029` | warning | 比较 `R1` 解码 M 码，但同网络没有 `S029` |
+| `mcode_decode_without_s029` | error | 比较 `R1` 解码 M 码，但同网络没有 `S029` |
+| `mcode_wait_without_c38` | error | 有 M 码译码但计划没有 `C38` 写入；无论是否等待都要写固定 `C038=A050` 握手 |
+| `mcode_c38_forced_on` | error | 用无条件/`always` 网络把 `C038` 强制 ON，绕过 MST 状态机 |
+| `mcode_state_machine_missing` | error | 有 M 码译码，但缺少由 A 状态位控制的 `C038` 握手 |
+| `mcode_c38_driven_by_decode` | error | 用 M 码译码/请求位直接导通 `C038`，把等待时序写反 |
+| `mcode_fixed_framework_missing` | error | 新 M 码程序未使用固定 `A000/A050/A051/A070 + C038=A050` 骨架，或改用了其它等价状态机 |
 | `resource_unverified` | error | `plan.resources` 里还有 `source=suggested` |
 | `resource_source_invalid` | error | `source` 不在 `io-table/user/scan/suggested` 内 |
 | `resource_duplicate` | error | 同一地址登记两次 |
@@ -415,7 +431,8 @@ python $LadCli plan-lint .\plan.json --output .\plan-lint.json
 
 
 
-`plan-lint` 也接受 `syntec-lad-change/v1`：这时跑资源规则，按
+`plan-lint` 也接受 `syntec-lad-change/v1`：这时复用网络形状、条件因式分解、
+镜像、共享前缀、批注和资源规则，按
 `operations[].networks` 统计地址，输出里标 `Change: N operation(s)`。
 
 ### `resources`
@@ -605,7 +622,7 @@ python $LadCli open .\file.lad --wait
 | --- | --- | --- |
 | `addr` | 是 | `I0` / `R200.03` / `TM12` |
 | `source` | 是 | `io-table` / `user` / `scan` / `suggested` |
-| `symbol` | 否 | 图上短名 |
+| `symbol` | 否 | 图上短名；与 `purpose/note` 一起生成 type-4 元件批注 |
 | `purpose` | 否 | 用途和触发条件 |
 | `permission` | 否 | `read` / `write` / `readwrite` |
 | `retain` | 否 | 是否掉电保持 |
@@ -614,6 +631,11 @@ python $LadCli open .\file.lad --wait
 
 `source=suggested` 是唯一会让 `plan-lint` 失败的值：它表示「模型建议、
 还没人确认」。把 `suggested` 批量改成 `user` 来绕过检查，等于放弃审阅。
+
+`build` 会把 `symbol + purpose/note` 写成
+`地址 \t symbol \t purpose；note` 的 type-4 记录；`plan.variables` 同地址项
+的非空字段优先，空字段可用 resources 补齐。patch 只追加缺失的
+`change.resources` type-4，不覆盖文件里已有批注。
 
 条件占用区的 `note` 必须能判断启用条件：`R2050~R2090` 写 `Pr3810=0/1`，
 `R2100~R3100` 写 `Pr3228=0/1`，`R1024~R1032` 写铣床自动分中/对刀或车床用户区。
@@ -768,13 +790,45 @@ LadEditor 程序树显示的是 `comment` 第一行，后面的 `(1)`、`(9)` �
 `MOV R6010 R6011`。`plan-lint` 对“同一动作、条件不同、相邻两条 network”
 报 `same_action_split_network`。
 
+### 不同动作共享前缀
+
+多条 branch 共享相同的串联前置条件、但动作不同，写一条
+`prefix` + `branches` network。`prefix` 只画一次，每个 branch 保留自己的
+条件和动作母线：
+
+```json
+{
+  "comment": "XY 回原点",
+  "prefix": {
+    "all": [
+      {"contact": "A020"},
+      {"contact": "A023"}
+    ]
+  },
+  "branches": [
+    {
+      "condition": {"contact": "I000", "normally": "closed"},
+      "actions": [{"op": "OUT", "operand": "C006"}]
+    },
+    {
+      "condition": {"contact": "I001", "normally": "closed"},
+      "actions": [{"op": "OUT", "operand": "C008"}]
+    }
+  ]
+}
+```
+
+该形状只支持 `layout=auto`，每个 branch 必须有非空 `actions`。共享前缀不能
+跨过 `gate`、流程动作或会改变扫描顺序的网络。完整写法与反例见
+`references/plan-patterns.md`。
+
 三种情况不要混：
 
 | 情况 | 写法 |
 | --- | --- |
 | 同一条件驱动多个动作 | 一条 network，多个 `actions`（并联输出） |
 | 同一动作由多个条件触发 | 一条 network，条件用 `any`（公共前缀只画一次） |
-| 不同动作只是共用前缀 | 保持多条 network；不要硬拼，也不要擅自加 `A` 继电器 |
+| 不同动作共用连续前缀 | 一条 `prefix` + `branches`；只有顺序连续且逻辑确实共享时才用，不擅自加 `A` 继电器 |
 
 以下情况不会强行合并：
 
@@ -782,8 +836,8 @@ LadEditor 程序树显示的是 `comment` 第一行，后面的 `(1)`、`(9)` �
   `mergeable_condition_too_wide` / `mixed_action_too_wide`。
 - 动作含 `JMP` / `JSR` / `MSG`；流程动作保持独立行，`plan-lint` 报
   `flow_action_not_mergeable`。
-- 只有部分条件相同：同一动作的多个触发源用 `any` 合并；不同动作只共用
-  前缀时保持多条 network，不要擅自新增中间继电器。
+- 只有部分条件相同：同一动作的多个触发源用 `any` 合并；不同动作且顺序
+  连续的前缀用 `prefix` + `branches`；存在顺序边界时保持多条 network。
 
 ### 布局模式
 
@@ -1021,13 +1075,15 @@ python .\scripts\run_syntec_lad.py inspect .\source.lad
 
 | 需要 | 读取 |
 | --- | --- |
+| 信号方向、扫描/边沿语义、因果顺序、急停、M/S/T、JOG/HOME | `references/plc-principles.md` |
 | 地址类别、C/S/R 表、权限 | `references/panming/address-map.md` |
 | R 分区、保持、位存取、`@`/`R@R` | `references/register-map.md` |
 | 精确地址查询 | `python $LadCli lookup <address>` |
 | 触点/线圈/定时/计数/比较/流程语法 | `references/panming/element-grammar.md` |
 | 12 个常用回路 | `references/panming/patterns.md` |
+| 原生 plan 形状、提公共项、共享前缀和目录整理 | `references/plan-patterns.md` |
 | 润滑/液压/排屑/刀库/M 码 | `references/panming/function-library.md` |
-| M 码 `S29/R1/C38`、等待型握手与超时 | `references/mcode-patterns.md` |
+| M 码固定 `A000/A050/A051/A070`、`S029/R1/C038`、等待/非等待、主轴/夹刀完整模板 | `references/mcode-patterns.md` |
 | 现场约定和程序骨架 | `references/panming/project-conventions.md` |
 | 注释编码 | `references/panming/comment-encoding.md` |
 | 子程序命名、树标题与批注分层 | `references/subprogram-naming.md` |
@@ -1184,7 +1240,9 @@ references/delivery-layout.md  MB/SB/package 固定目录结构
 references/resource-planning.md 资源盘点与人工确认流程
 references/comment-policy.md    注释分级规范
 references/confluence-verification.md 云端二次验证与降级
-references/mcode-patterns.md     M 码 S29/R1/C38 标准写法
+references/plc-principles.md   信号方向、扫描、因果、M/S/T、急停和 HOME/JOG 原理
+references/plan-patterns.md    原生 plan 写法、等价化简与共享前缀
+references/mcode-patterns.md     M 码固定 A000/A050/A051/A070 与 S029/R1/C038 写法
 references/snapshots/          Confluence 离线快照
 references/panming/            上游 MIT 知识快照
 examples/                      格式示例与回归夹具
@@ -1201,4 +1259,4 @@ downloads/                     版本分发包与 SHA256
 - 本工具仅用于对自有或已获授权设备的离线梯形图分析与生成；不点击编辑器
   界面、不上传 CNC、不修改控制器。
 
-当前版本：`0.3.11`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.3.12`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。

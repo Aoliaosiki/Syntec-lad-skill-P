@@ -1,10 +1,10 @@
 {
-  "builtAt": "2026-12-09T13:02:52.7439157+08:00",
+  "builtAt": "2026-12-15T10:48:23.1312775+08:00",
   "package": "syntec-lad",
   "edition": "public",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "axisGeneration": false,
-  "fileCount": 162,
+  "fileCount": 164,
   "denylist": "pass",
   "pageIdScan": "pass",
   "absolutePathScan": "pass",

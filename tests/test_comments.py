@@ -59,6 +59,52 @@ class CommentCoverageTests(unittest.TestCase):
             [item for item in result["missing"] if item["level"] == "L1"]
         )
 
+    def test_resources_symbols_generate_type4_comments(self) -> None:
+        plan = _plan(
+            _networks(),
+            comment="主程序",
+        )
+        plan["resources"] = [
+            {
+                "addr": "I000",
+                "source": "io-table",
+                "symbol": "启动按钮",
+                "purpose": "操作面板绿色按钮",
+                "note": "常开接线",
+            },
+            {
+                "addr": "O001",
+                "source": "io-table",
+                "symbol": "油泵",
+                "purpose": "自动运行时驱动",
+            },
+        ]
+        document = compile_plan(plan)
+        result = comment_coverage(document)
+        self.assertEqual(result["summary"]["l1_coverage"], 1.0)
+        comments = document.variable_comments
+        self.assertEqual(comments[0]["name"], "I000")
+        self.assertEqual(comments[0]["short"], "启动按钮")
+        self.assertEqual(comments[0]["long"], "操作面板绿色按钮；常开接线")
+        self.assertEqual(comments[1]["short"], "油泵")
+
+    def test_resources_fill_missing_variable_fields(self) -> None:
+        plan = _plan(
+            _networks(),
+            variables=[{"name": "I000", "long": "显式长说明"}],
+        )
+        plan["resources"] = [
+            {
+                "addr": "I000",
+                "source": "io-table",
+                "symbol": "启动按钮",
+                "purpose": "资源用途",
+            }
+        ]
+        comments = compile_plan(plan).variable_comments
+        self.assertEqual(comments[0]["short"], "启动按钮")
+        self.assertEqual(comments[0]["long"], "显式长说明")
+
     def test_program_header_is_tracked_as_l2(self) -> None:
         without_header = comment_coverage(compile_plan(_plan(_networks())))
         self.assertEqual(without_header["summary"]["l2_programs_with_header"], 0)

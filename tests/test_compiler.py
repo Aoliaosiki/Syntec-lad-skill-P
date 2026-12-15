@@ -221,6 +221,155 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(bottom, [(1, "LD", "A365")])
         self._native(plan)
 
+    def test_shared_prefix_branches_draw_prefix_once(self) -> None:
+        plan = {
+            "schema": "syntec-lad-plan/v1",
+            "programs": [
+                {
+                    "name": "MAIN",
+                    "networks": [
+                        {
+                            "comment": "XY 回原点",
+                            "prefix": {
+                                "all": [
+                                    {"contact": "A020"},
+                                    {"contact": "A023"},
+                                ]
+                            },
+                            "branches": [
+                                {
+                                    "condition": {
+                                        "contact": "I000",
+                                        "normally": "closed",
+                                    },
+                                    "actions": [
+                                        {"op": "OUT", "operand": "C006"}
+                                    ],
+                                },
+                                {
+                                    "condition": {
+                                        "contact": "I001",
+                                        "normally": "closed",
+                                    },
+                                    "actions": [
+                                        {"op": "OUT", "operand": "C008"}
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        document = compile_plan(plan)
+        rows = [
+            row
+            for row in inspect_document(document)["rows"]
+            if row["kind"] == "code"
+            and not any(cell["mnemonic"] in {"END", "FEND"} for cell in row["cells"])
+        ]
+        code = [
+            [
+                (cell["mnemonic"], cell.get("value", ""))
+                for cell in row["cells"]
+                if cell["opcode"] not in (0x00, 0x0D)
+            ]
+            for row in rows
+        ]
+        self.assertEqual(len(code), 2)
+        self.assertEqual(sum(1 for row in code for item in row if item[1] == "A020"), 1)
+        self.assertEqual(sum(1 for row in code for item in row if item[1] == "A023"), 1)
+        self.assertIn(("OUT", "C006"), code[0])
+        self.assertIn(("OUT", "C008"), code[1])
+        self._native(plan)
+
+    def test_shared_prefix_branch_can_contain_any_and_parallel_actions(self) -> None:
+        plan = {
+            "schema": "syntec-lad-plan/v1",
+            "programs": [
+                {
+                    "name": "MAIN",
+                    "networks": [
+                        {
+                            "prefix": {"contact": "A020"},
+                            "branches": [
+                                {
+                                    "condition": {
+                                        "any": [
+                                            {"contact": "A023"},
+                                            {"contact": "I000"},
+                                        ]
+                                    },
+                                    "actions": [
+                                        {"op": "OUT", "operand": "C006"},
+                                        {"op": "OUT", "operand": "R0044.00"},
+                                    ],
+                                },
+                                {
+                                    "condition": {"contact": "I001"},
+                                    "actions": [
+                                        {"op": "OUT", "operand": "C008"}
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        self._native(plan)
+
+    def test_shared_prefix_any_with_single_branch(self) -> None:
+        plan = {
+            "schema": "syntec-lad-plan/v1",
+            "programs": [
+                {
+                    "name": "MAIN",
+                    "networks": [
+                        {
+                            "prefix": {
+                                "any": [
+                                    {"contact": "A020"},
+                                    {"contact": "A021"},
+                                ]
+                            },
+                            "branches": [
+                                {
+                                    "condition": {"contact": "I000"},
+                                    "actions": [
+                                        {"op": "OUT", "operand": "C006"}
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        document = compile_plan(plan)
+        cells = [
+            cell
+            for row in inspect_document(document)["rows"]
+            for cell in row["cells"]
+            if cell["opcode"] not in (0x00, 0x0D)
+        ]
+        self.assertEqual(
+            sum(1 for cell in cells if cell.get("value") == "A020"),
+            1,
+        )
+        self.assertEqual(
+            sum(1 for cell in cells if cell.get("value") == "A021"),
+            1,
+        )
+        self.assertTrue(
+            any(
+                cell["mnemonic"] == "OUT"
+                and cell.get("value") == "C006"
+                for cell in cells
+            )
+        )
+        self._native(plan)
+
     def test_series_gate_timer_drives_rightmost_move(self) -> None:
         plan = plan_with(
             {
