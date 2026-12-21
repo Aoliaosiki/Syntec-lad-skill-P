@@ -11,13 +11,13 @@
           "condition": {
             "all": [
               {
-                "contact": "I000"
+                "contact": "I001",
+                "normally": "closed"
               },
               {
                 "any": [
                   {
-                    "contact": "I001",
-                    "normally": "closed"
+                    "contact": "I000"
                   },
                   {
                     "contact": "O000"

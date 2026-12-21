@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from . import __version__
 from .address_db import default_address_db_path, lookup_address
+from .edition import LAD_SIMULATION, MACHINE_SIMULATION
 from .inspection import apply_inspection_filter, inspect_lad
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +144,79 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "default": False,
                     "description": "skip LadDLL only for a parser-only diagnostic",
+                },
+            },
+            "required": ["lad"],
+        },
+    },
+    {
+        "name": "simulate_lad",
+        "description": (
+            "Run a .lad scenario through MLCEdit's real 32-bit LadDLL "
+            "simulation engine with explicit input steps, timed waits, "
+            "state assertions, snapshots, and a JSON trace. This is headless "
+            "behavioral simulation, not GUI click automation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lad": {"type": "string", "description": ".lad path"},
+                "scenario": {
+                    "type": "string",
+                    "description": (
+                        "optional syntec-lad-simulation/v1 JSON scenario path"
+                    ),
+                },
+                "timeout_ms": {
+                    "type": "number",
+                    "minimum": 1,
+                    "description": "optional overall timeout override",
+                },
+                "no_syntax_check": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "skip the LadDLL syntax preflight for diagnostics",
+                },
+                "backend": {
+                    "type": "string",
+                    "enum": (
+                        ["lad", "machine"]
+                        if MACHINE_SIMULATION
+                        else ["lad"]
+                    ),
+                    "default": "lad",
+                    "description": (
+                        "lad uses the LadDLL logic engine"
+                        + (
+                            "; machine runs the ladder inside a local "
+                            "OpenCNC simulator profile"
+                            if MACHINE_SIMULATION
+                            else ""
+                        )
+                    ),
+                },
+                "simulator_root": {
+                    "type": "string",
+                    "description": (
+                        (
+                            "machine backend only: simulator profile root, "
+                            "CncMon32.exe path, or Windows shortcut"
+                        )
+                        if MACHINE_SIMULATION
+                        else "reserved; machine backend is unavailable"
+                    ),
+                },
+                "takeover": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        (
+                            "machine backend only: stop matching simulator "
+                            "processes before replacing cnc.lad"
+                        )
+                        if MACHINE_SIMULATION
+                        else "reserved; machine backend is unavailable"
+                    ),
                 },
             },
             "required": ["lad"],
@@ -296,6 +370,9 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+if not LAD_SIMULATION:
+    TOOLS[:] = [tool for tool in TOOLS if tool["name"] != "simulate_lad"]
+
 
 def _json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
@@ -395,6 +472,23 @@ def _tool_validate(args: dict[str, Any]) -> dict[str, Any]:
     if args.get("no_native"):
         command.append("--no-native")
     return _run_cli(command)
+
+
+def _tool_simulate(args: dict[str, Any]) -> dict[str, Any]:
+    command = ["simulate", str(args["lad"]), "--json"]
+    if args.get("backend"):
+        command += ["--backend", str(args["backend"])]
+    if args.get("scenario"):
+        command += ["--scenario", str(args["scenario"])]
+    if args.get("timeout_ms") is not None:
+        command += ["--timeout-ms", str(args["timeout_ms"])]
+    if args.get("no_syntax_check"):
+        command.append("--no-syntax-check")
+    if args.get("simulator_root"):
+        command += ["--simulator-root", str(args["simulator_root"])]
+    if args.get("takeover"):
+        command.append("--takeover")
+    return _run_cli(command, fail_on_error=False)
 
 
 def _tool_diff(args: dict[str, Any]) -> dict[str, Any]:
@@ -501,19 +595,26 @@ def _tool_list_references(_: dict[str, Any]) -> list[str]:
 
 
 def _tool_explain(_: dict[str, Any]) -> str:
+    workflow = [
+        "1. inspect_lad on the native source.",
+        "2. resource_report on an existing file; confluence_status to state the cloud evidence level.",
+        "3. Read the relevant reference via read_reference.",
+        "4. Resolve every missing I/O, register, timer, counter, preset, and interlock value.",
+        "5. Record confirmed addresses in plan.resources with source=user or io-table.",
+        "6. Create a reviewed syntec-lad-plan/v1 or syntec-lad-change/v1 JSON document.",
+        "7. Run lint_plan, merge equivalent adjacent conditions, then build_plan or patch_lad.",
+        "8. validate_lad, lint_lad, comment_coverage, and diff_lad.",
+    ]
+    if LAD_SIMULATION:
+        workflow.append(
+            "9. For behavioral checks, run simulate_lad with explicit inputs and expectations."
+        )
     return "\n".join(
         [
             "Syntec Ladder SDK MCP adapter",
             "",
             "Workflow:",
-            "1. inspect_lad on the native source.",
-            "2. resource_report on an existing file; confluence_status to state the cloud evidence level.",
-            "3. Read the relevant reference via read_reference.",
-            "4. Resolve every missing I/O, register, timer, counter, preset, and interlock value.",
-            "5. Record confirmed addresses in plan.resources with source=user or io-table.",
-            "6. Create a reviewed syntec-lad-plan/v1 or syntec-lad-change/v1 JSON document.",
-            "7. Run lint_plan, merge equivalent adjacent conditions, then build_plan or patch_lad.",
-            "8. validate_lad, lint_lad, comment_coverage, and diff_lad.",
+            *workflow,
             "",
             "Safety:",
             "- Native .lad is the only writable source format.",
@@ -534,6 +635,7 @@ TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "build_plan": _tool_build,
     "patch_lad": _tool_patch,
     "validate_lad": _tool_validate,
+    "simulate_lad": _tool_simulate,
     "diff_lad": _tool_diff,
     "lint_lad": _tool_lint,
     "lint_plan": _tool_lint_plan,
@@ -545,6 +647,9 @@ TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "list_references": _tool_list_references,
     "explain_capabilities": _tool_explain,
 }
+
+if not LAD_SIMULATION:
+    TOOL_HANDLERS.pop("simulate_lad", None)
 
 
 def _error(code: int, message: str) -> dict[str, Any]:

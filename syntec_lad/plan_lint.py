@@ -34,6 +34,7 @@ COIL_ACTIONS = {"OUT", "OUTI", "PLS", "PLF", "SET", "RST"}
 DATA_ACTIONS = {"MOV", "ADD", "SUB", "MUL", "DIV", "AND", "OR", "XOR"}
 TIMER_ACTIONS = {"TIM"}
 COUNTER_ACTIONS = {"CNTUP", "CNTDOWN", "CNTRESET", "CNTRINGUP", "CNTRINGDOWN"}
+TIMER_COUNTER_ACTIONS = TIMER_ACTIONS | COUNTER_ACTIONS
 AXIS_ACTIONS = {"AXMOVE", "AXRUN", "AXSTOP"}
 SPLIT_HINT_ACTIONS = {"OUT", "OUTI", "SET", "RST", "MOV", "TIM"} | COUNTER_ACTIONS
 MIRROR_SAFE_ACTIONS = {
@@ -49,7 +50,7 @@ MIRROR_SAFE_ACTIONS = {
     "AND",
     "OR",
     "XOR",
-}
+} | TIMER_COUNTER_ACTIONS
 ADDR_TOKEN_RE = re.compile(r"@?\b(I|O|A|C|S|TM|CT)(\d{1,4})(?:\.(\d{1,2}))?\b")
 REG_TOKEN_RE = re.compile(r"@?\bR(\d{1,5})(?:\.(\d{1,2}))?\b")
 AXIS_TOKEN_RE = re.compile(r"^AX(\d{1,5})$")
@@ -78,6 +79,7 @@ BUILD_BLOCKING_RULES = frozenset(
         "mcode_state_machine_missing",
         "mcode_c38_driven_by_decode",
         "mcode_fixed_framework_missing",
+        "self_hold_gated_by_mcode",
     }
 )
 
@@ -190,6 +192,134 @@ def _condition_literal_map(condition: Any) -> dict[tuple[Any, ...], dict[str, An
             for child in children:
                 literals.update(_condition_literal_map(child))
     return literals
+
+
+def _condition_contact_terms(
+    condition: Any,
+) -> list[list[tuple[str, str]]]:
+    """Flatten contacts to DNF while ignoring non-contact leaves.
+
+    This helper is only used for the semantic self-hold check.  Comparison and
+    gate leaves still keep their term position through the empty contact list,
+    so ``all``/``any`` structure is not accidentally treated as always true.
+    """
+
+    if not isinstance(condition, dict):
+        return []
+    if "contact" in condition:
+        address = _normalize(condition.get("contact"))
+        if address is None:
+            return []
+        normally = str(condition.get("normally", "open")).lower()
+        return [[(address, normally)]]
+    if (
+        "compare" in condition
+        or "gate" in condition
+        or condition.get("always") is True
+    ):
+        return [[]]
+    if "all" in condition:
+        children = condition.get("all")
+        if not isinstance(children, list):
+            return []
+        result: list[list[tuple[str, str]]] = [[]]
+        for child in children:
+            child_terms = _condition_contact_terms(child)
+            if not child_terms:
+                return []
+            result = [
+                left + right
+                for left in result
+                for right in child_terms
+            ]
+        return result
+    if "any" in condition:
+        children = condition.get("any")
+        if not isinstance(children, list) or not children:
+            return []
+        result = []
+        for child in children:
+            result.extend(_condition_contact_terms(child))
+        return result
+    return []
+
+
+def _condition_has_gate_dict(condition: Any) -> bool:
+    if not isinstance(condition, dict):
+        return False
+    if "gate" in condition:
+        return True
+    for key in ("all", "any"):
+        children = condition.get(key)
+        if isinstance(children, list) and any(
+            _condition_has_gate_dict(child) for child in children
+        ):
+            return True
+    return False
+
+
+def _self_hold_mcode_issues(
+    network: dict[str, Any],
+    program: str,
+    network_id: str,
+) -> list[dict[str, Any]]:
+    """Reject a self-holding OUT coil whose hold path is gated by S029.
+
+    ``S029`` is the current M-code read window.  If every positive self-hold
+    term also contains ``S029``, the coil drops as soon as the controller
+    clears the M code.  That is an M-scoped state, not a persistent latch.
+    """
+
+    issues: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for condition, actions in _network_segments(network):
+        if _condition_has_gate_dict(condition) or not isinstance(actions, list):
+            continue
+        terms = _condition_contact_terms(condition)
+        if not terms:
+            continue
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            if str(action.get("op", "")).upper() != "OUT":
+                continue
+            coil = _normalize(action.get("operand"))
+            if coil is None or coil in seen:
+                continue
+            hold_terms = [
+                term
+                for term in terms
+                if any(
+                    address == coil and normally == "open"
+                    for address, normally in term
+                )
+            ]
+            if not hold_terms:
+                continue
+            gated = all(
+                any(
+                    address == "S29" and normally == "open"
+                    for address, normally in term
+                )
+                for term in hold_terms
+            )
+            if not gated:
+                continue
+            seen.add(coil)
+            issues.append(
+                _issue(
+                    "self_hold_gated_by_mcode",
+                    "warning",
+                    f"{coil} 在条件中用常开触点自保持，但所有保持支路都被 "
+                    "S029 串接。S029 只表示当前 M 码读取窗口；M 码结束时 "
+                    f"{coil} 会被强制断开，这不是真自锁。固定 M 码写法应让 "
+                    "S029/R1 只在直接译码支路使用，再另建过程状态位；"
+                    "自保持支路只保留该状态位和真实停止/复位/许可条件",
+                    program=program,
+                    networks=[network_id],
+                )
+            )
+    return issues
 
 
 def _condition_leaf_count_node(node: Any) -> int:
@@ -869,7 +999,15 @@ def _network_style_issues(
     network_id: str,
 ) -> list[dict[str, Any]]:
     issues = _network_shape_issues(network, program, network_id)
+    self_hold_issues = _self_hold_mcode_issues(
+        network,
+        program,
+        network_id,
+    )
+    issues.extend(self_hold_issues)
     issues.extend(_network_comment_issues(network, program, network_id))
+    if self_hold_issues:
+        return issues
     if isinstance(network.get("branches"), list):
         issues.extend(
             _factored_condition_issues(
@@ -897,6 +1035,226 @@ def _network_style_issues(
                 program,
                 network_id,
                 label="的条件",
+            )
+        )
+    return issues
+
+
+def _action_reference_sets(
+    action: Any,
+) -> tuple[set[str], set[str]]:
+    if not isinstance(action, dict):
+        return set(), set()
+    op = str(action.get("op", "")).upper()
+    reads: set[str] = set()
+    writes: set[str] = set()
+
+    def add(target: set[str], raw: Any) -> None:
+        address = _normalize(raw)
+        if address:
+            target.add(address)
+
+    if op in COIL_ACTIONS:
+        add(writes, action.get("operand"))
+    elif op in TIMER_ACTIONS:
+        add(writes, action.get("timer"))
+        add(reads, action.get("preset"))
+    elif op in COUNTER_ACTIONS:
+        add(writes, action.get("counter"))
+        add(reads, action.get("preset"))
+    elif op in DATA_ACTIONS:
+        add(reads, action.get("src"))
+        add(writes, action.get("dst"))
+    elif op == "AXMOVE":
+        data = _normalize(action.get("data"))
+        if data and data.startswith("R") and "." not in data:
+            base = int(data[1:])
+            for offset in range(4):
+                reads.add(f"R{base + offset}")
+    elif op == "AXRUN":
+        add(reads, action.get("program"))
+    return reads, writes
+
+
+def _network_reference_sets(network: dict[str, Any]) -> tuple[set[str], set[str]]:
+    reads: set[str] = set()
+    writes: set[str] = set()
+    for condition, actions in _network_segments(network):
+        _walk_condition(condition, reads)
+        if not isinstance(actions, list):
+            continue
+        for action in actions:
+            action_reads, action_writes = _action_reference_sets(action)
+            reads.update(action_reads)
+            writes.update(action_writes)
+    return reads, writes
+
+
+def _network_has_gate_or_flow(network: dict[str, Any]) -> bool:
+    for condition, actions in _network_segments(network):
+        if _condition_has_gate(condition):
+            return True
+        if isinstance(actions, list) and any(
+            isinstance(action, dict)
+            and str(action.get("op", "")).upper() in FLOW_ACTIONS
+            for action in actions
+        ):
+            return True
+    return False
+
+
+def _find_unique_out_source(
+    networks: list[Any],
+    target_index: int,
+    source: str,
+    usage: dict[str, dict[str, Any]],
+) -> tuple[int, dict[str, Any]] | None:
+    if usage.get(source, {}).get("writes", 0) != 1:
+        return None
+    matches: list[tuple[int, dict[str, Any]]] = []
+    for index in range(target_index):
+        network = networks[index]
+        if not isinstance(network, dict) or isinstance(
+            network.get("branches"), list
+        ):
+            continue
+        actions = network.get("actions")
+        if not isinstance(actions, list):
+            continue
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            if (
+                str(action.get("op", "")).upper() == "OUT"
+                and _normalize(action.get("operand")) == source
+            ):
+                matches.append((index, network))
+                break
+    return matches[0] if len(matches) == 1 else None
+
+
+def _parallel_timer_mirror_issues(
+    networks: list[Any],
+    program: str,
+    usage: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Report state-out + later timeout-timer mirrors that can be parallel.
+
+    A common native layout writes a state bit in one network and then creates
+    ``state -> TIM`` later.  When the state has a single writer, the timer
+    depends only on that state, no intervening node observes/mutates the
+    moved operands, and the condition fits, the timer belongs in the state
+    network's ``actions`` array as a parallel output.
+    """
+
+    issues: list[dict[str, Any]] = []
+    for target_index, network in enumerate(networks):
+        if (
+            target_index == 0
+            or not isinstance(network, dict)
+            or isinstance(network.get("branches"), list)
+        ):
+            continue
+        actions = network.get("actions")
+        condition = network.get("condition")
+        if (
+            not isinstance(actions, list)
+            or not actions
+            or not all(
+                isinstance(action, dict)
+                and str(action.get("op", "")).upper() in MIRROR_SAFE_ACTIONS
+                for action in actions
+            )
+            or not any(
+                isinstance(action, dict)
+                and str(action.get("op", "")).upper() in TIMER_COUNTER_ACTIONS
+                for action in actions
+            )
+        ):
+            continue
+        if not (
+            isinstance(condition, dict)
+            and set(condition) <= {"contact", "normally"}
+            and str(condition.get("normally", "open")).lower() == "open"
+        ):
+            continue
+        source = _normalize(condition.get("contact"))
+        if not source:
+            continue
+        found = _find_unique_out_source(
+            networks,
+            target_index,
+            source,
+            usage,
+        )
+        if found is None:
+            continue
+        source_index, source_network = found
+        if target_index - source_index == 1:
+            continue
+        source_condition = source_network.get("condition")
+        if (
+            _condition_has_gate(source_condition)
+            or _condition_has_gate(condition)
+            or _has_flow_action(source_network)
+            or _has_flow_action(network)
+        ):
+            continue
+        try:
+            source_width = _condition_width(source_condition)
+        except LadError:
+            continue
+        action_start = 8
+        if source_width > action_start:
+            continue
+
+        moved_reads: set[str] = set()
+        moved_writes: set[str] = set()
+        for action in actions:
+            reads, writes = _action_reference_sets(action)
+            moved_reads.update(reads)
+            moved_writes.update(writes)
+        source_reads, source_writes = _network_reference_sets(source_network)
+        if (
+            moved_reads & source_writes
+            or moved_writes & (source_reads | source_writes)
+        ):
+            continue
+
+        blocked = False
+        for intermediate in networks[source_index + 1 : target_index]:
+            if not isinstance(intermediate, dict):
+                blocked = True
+                break
+            if _network_has_gate_or_flow(intermediate):
+                blocked = True
+                break
+            intermediate_reads, intermediate_writes = (
+                _network_reference_sets(intermediate)
+            )
+            if moved_writes & (intermediate_reads | intermediate_writes):
+                blocked = True
+                break
+            if moved_reads & intermediate_writes:
+                blocked = True
+                break
+        if blocked:
+            continue
+
+        source_id = f"N{source_index + 1:04d}"
+        network_id = f"N{target_index + 1:04d}"
+        issues.append(
+            _issue(
+                "parallel_timer_mergeable",
+                "warning",
+                f"{source_id} 已用同一条件驱动 {source}，{network_id} 又单独"
+                f"画了 {source} 触点去驱动计时/计数动作。{source} 只有一个"
+                "写入者，中间也没有依赖改写；把该动作并入 "
+                f"{source_id} 的 actions，与 {source} 线圈并联输出，"
+                "不要为同条件的超时计时器另起镜像 network。只有计时器"
+                "确实要阻塞右侧输出时，才把它放进 condition.gate。",
+                program=program,
+                networks=[source_id, network_id],
             )
         )
     return issues
@@ -1084,6 +1442,7 @@ def _readability_issues(
                 )
             )
     issues.extend(_redundant_mirror_issues(networks, program, usage))
+    issues.extend(_parallel_timer_mirror_issues(networks, program, usage))
     issues.extend(_shared_prefix_split_issues(networks, program))
     return issues
 

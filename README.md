@@ -1,6 +1,6 @@
-# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.12）
+# Syntec Ladder SDK / Codex Skill + 工程知识库（0.3.15）
 
-[![Version](https://img.shields.io/badge/version-0.3.12-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.15-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-green)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](README.md)
 
@@ -23,7 +23,7 @@
   `A000/A050/A051/A070` 大框架、`S029/R1` 公共前缀译码和 `C038=A050`。
 
 > **本仓库是 [`LipsLee/syntec-lad-skill`](https://github.com/LipsLee/syntec-lad-skill) v0.2.2 的优化版。**
-> 当前版本：`0.3.12`（正式版），仓库：
+> 当前版本：`0.3.15`（正式版），仓库：
 > [`Aoliaosiki/Syntec-lad-skill-P`](https://github.com/Aoliaosiki/Syntec-lad-skill-P)。
 > 本工具不会点击 LadEditor 界面，不会上传 CNC，也不会直接修改控制器。
 
@@ -66,6 +66,7 @@
 | `lookup` | 查询 602 条 C/S/R 地址索引 | 无命中时回落到参考文档全文检索 |
 | `zhconv` | 简体 ↔ 繁体转换 | 写 cp950/Big5 注释前使用 |
 | `open` | 启动 `MLCEdit.exe -f <file>` | 仅供人工复核，不是语法校验 |
+
 
 ## 安全边界
 
@@ -124,6 +125,7 @@ $env:SYNTEC_LAD_EDITOR = 'C:\path\to\LadEditor\MLCEdit.exe'
 python $LadCli validate .\file.lad --dll "C:\path\to\LadDLL.dll"
 python $LadCli build .\plan.json .\new.lad --dll "C:\path\to\LadDLL.dll"
 ```
+
 
 ### 原生校验在做什么
 
@@ -239,7 +241,8 @@ python $LadCli diff .\source.lad .\new.lad
 python $LadCli diff .\source.lad .\new.lad --json --output .\diff.json
 ```
 
-### 5. 人工复核
+
+### 6. 人工复核
 
 ```powershell
 python $LadCli open .\new.lad
@@ -345,6 +348,7 @@ python $LadCli validate .\file.lad --dll "C:\path\to\LadDLL.dll"
 ```
 
 `--no-native` 只能用于诊断。最终交付必须看到原生校验通过。
+
 
 ### `diff`
 
@@ -993,6 +997,7 @@ print(inspect_document(readback)["network_candidates"])
 validate_document(readback)  # 需要本机 32 位 LadDLL
 ```
 
+
 常用公开接口：
 
 - `LadDocument.load/save/to_bytes/sha256`
@@ -1233,7 +1238,7 @@ syntec_lad/                    Python SDK、CLI、Schema 和内置数据
   crosscheck.py                跨文件核对
   delivery.py                  MB/SB/package 识别
   native.py                    LadDLL 原生校验
-native/                        x86 LadDLL 校验辅助程序源码
+native/                        x86 LadDLL 原生辅助程序源码
 tools/lad_parser.py            独立旧版解析/反汇编交叉检查器
 references/                    原生工作流与工程知识库
 references/delivery-layout.md  MB/SB/package 固定目录结构
@@ -1250,6 +1255,7 @@ tests/                         unittest 测试
 downloads/                     版本分发包与 SHA256
 ```
 
+
 ## 版本与授权
 
 - 上游项目：[`LipsLee/syntec-lad-skill`](https://github.com/LipsLee/syntec-lad-skill)
@@ -1259,4 +1265,4 @@ downloads/                     版本分发包与 SHA256
 - 本工具仅用于对自有或已获授权设备的离线梯形图分析与生成；不点击编辑器
   界面、不上传 CNC、不修改控制器。
 
-当前版本：`0.3.12`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.3.15`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。

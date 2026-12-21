@@ -22,6 +22,7 @@ from .errors import (
     LadValidationError,
     NativeValidationError,
 )
+from .edition import LAD_SIMULATION
 from .inspection import inspect_lad
 from .model import LadDocument
 from .native import (
@@ -48,7 +49,11 @@ from .remap import (
     remap_variable_comments,
 )
 
-__version__ = "0.3.12"
+if LAD_SIMULATION:
+    from .machine_simulation import simulate_machine
+    from .simulation import simulate_and_open, simulate_native
+
+__version__ = "0.3.15"
 
 __all__ = [
     "CHANGE_SCHEMA",
@@ -84,4 +89,11 @@ __all__ = [
     "validate_document",
     "validate_native",
 ]
+
+if LAD_SIMULATION:
+    __all__ += [
+        "simulate_and_open",
+        "simulate_machine",
+        "simulate_native",
+    ]
 

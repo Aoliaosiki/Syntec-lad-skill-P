@@ -1,10 +1,11 @@
-"""Thin wrapper around the x86 LadDLL syntax checker.
+"""Thin wrappers around the x86 LadDLL helpers.
 
 The installed MLCEdit ships a 32-bit native ``LadDLL.dll``.  A 64-bit Python
 process cannot load that DLL directly, so this module builds and invokes a
-small x86 C# helper.  The helper is deliberately separate from the document
-codec: native validation is an external compatibility check, not the source
-of truth for reading or writing ``.lad`` bytes.
+small x86 C# helper for native syntax checks and simulation.  The helpers are
+deliberately separate from the document codec: native validation is an
+external compatibility check, not the source of truth for reading or writing
+``.lad`` bytes.
 """
 
 from __future__ import annotations
@@ -26,6 +27,10 @@ from .model import LadDocument
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CHECKER_SOURCE = PROJECT_ROOT / "native" / "LadSyntaxCheck.cs"
 DEFAULT_CHECKER = PROJECT_ROOT / "native" / "bin" / "LadSyntaxCheck.exe"
+SIMULATOR_SOURCE = PROJECT_ROOT / "native" / "LadSimRunner.cs"
+DEFAULT_SIMULATOR = PROJECT_ROOT / "native" / "bin" / "LadSimRunner.exe"
+MACHINE_RUNNER_SOURCE = PROJECT_ROOT / "native" / "CncMachineRunner.cs"
+DEFAULT_MACHINE_RUNNER = PROJECT_ROOT / "native" / "bin" / "CncMachineRunner.exe"
 
 DEFAULT_DLL_CANDIDATES = (
     Path(r"C:\Program Files (x86)\SYNTEC\MacroDev\Bin\LadDLL.dll"),
@@ -299,31 +304,33 @@ def find_editor(editor_path: Path | str | None = None) -> Path:
     )
 
 
-def ensure_checker(
-    checker_path: Path | str | None = None,
+def _ensure_x86_helper(
+    source: Path,
+    output: Path | str | None,
+    label: str,
     *,
     force: bool = False,
 ) -> Path:
-    checker = Path(checker_path).resolve() if checker_path else DEFAULT_CHECKER
-    if checker.is_file() and not force:
-        if not CHECKER_SOURCE.exists() or checker.stat().st_mtime >= CHECKER_SOURCE.stat().st_mtime:
-            return checker
-    if not CHECKER_SOURCE.is_file():
-        raise NativeValidationError(f"checker source is missing: {CHECKER_SOURCE}")
+    helper = Path(output).resolve() if output else source.with_suffix(".exe")
+    if helper.is_file() and not force:
+        if not source.exists() or helper.stat().st_mtime >= source.stat().st_mtime:
+            return helper
+    if not source.is_file():
+        raise NativeValidationError(f"{label} source is missing: {source}")
     csc = _first_existing(_SHARP_PATH_CANDIDATES)
     if csc is None:
         raise NativeValidationError(
-            "C# compiler csc.exe was not found; install .NET Framework 4.x or build the checker manually"
+            "C# compiler csc.exe was not found; install .NET Framework 4.x or build the helper manually"
         )
-    checker.parent.mkdir(parents=True, exist_ok=True)
+    helper.parent.mkdir(parents=True, exist_ok=True)
     process = subprocess.run(
         [
             str(csc),
             "/nologo",
             "/target:exe",
             "/platform:x86",
-            f"/out:{checker}",
-            str(CHECKER_SOURCE),
+            f"/out:{helper}",
+            str(source),
         ],
         cwd=str(PROJECT_ROOT),
         capture_output=True,
@@ -331,12 +338,51 @@ def ensure_checker(
         encoding="utf-8",
         errors="replace",
     )
-    if process.returncode != 0 or not checker.is_file():
+    if process.returncode != 0 or not helper.is_file():
         detail = (process.stdout or "") + (process.stderr or "")
         raise NativeValidationError(
-            f"failed to build native checker (exit {process.returncode}): {detail.strip()}"
+            f"failed to build {label} (exit {process.returncode}): {detail.strip()}"
         )
-    return checker
+    return helper
+
+
+def ensure_checker(
+    checker_path: Path | str | None = None,
+    *,
+    force: bool = False,
+) -> Path:
+    return _ensure_x86_helper(
+        CHECKER_SOURCE,
+        checker_path or DEFAULT_CHECKER,
+        "native checker",
+        force=force,
+    )
+
+
+def ensure_simulator(
+    runner_path: Path | str | None = None,
+    *,
+    force: bool = False,
+) -> Path:
+    return _ensure_x86_helper(
+        SIMULATOR_SOURCE,
+        runner_path or DEFAULT_SIMULATOR,
+        "simulation runner",
+        force=force,
+    )
+
+
+def ensure_machine_runner(
+    runner_path: Path | str | None = None,
+    *,
+    force: bool = False,
+) -> Path:
+    return _ensure_x86_helper(
+        MACHINE_RUNNER_SOURCE,
+        runner_path or DEFAULT_MACHINE_RUNNER,
+        "machine simulation runner",
+        force=force,
+    )
 
 
 def _parse_checker_output(output: str) -> dict[str, int]:

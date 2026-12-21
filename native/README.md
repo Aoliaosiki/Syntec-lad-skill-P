@@ -1,24 +1,24 @@
-# Native syntax-check helper
+# Native syntax-check helpers
 
 `LadDLL.dll` is a 32-bit native DLL. Build the helper with an x86 .NET
 Framework compiler:
 
 ```powershell
-& 'C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe' `
-  /nologo /target:exe /platform:x86 `
-  /out:native\bin\LadSyntaxCheck.exe native\LadSyntaxCheck.cs
+.\native\build.ps1
 ```
 
-Run it directly for diagnostics. Set `LAD_DLL` to the `LadDLL.dll` installed
-with your own LadEditor copy:
+The build creates:
+
+- `LadSyntaxCheck.exe`: calls ordinal `#121` (`SyntaxCheck`) and reports the
+  native error count/line/type.
+
+Run the syntax helper directly for diagnostics:
 
 ```powershell
 $LAD_DLL = 'C:\path\to\LadEditor\LadDLL.dll'
 native\bin\LadSyntaxCheck.exe .\file.lad $LAD_DLL
 ```
 
-The helper calls the ordinal exports `#121` (`SyntaxCheck`), `#102`
-(`GetErrorCount`), `#100` (`GetErrorLine`), and `#124` (`GetSyntaxErrType`).
-It sets the DLL's local private-key state using the formula recovered from
-`MLCEdit.mainForm.LoadFile` before checking. Exit code 0 means
-`syntax_ret == 1` and `error_count == 0`.
+The syntax helper uses Win32/StdCall on x86, matching MLCEdit's default
+`DllImport` calling convention. It initializes the DLL private-key state with
+the formula recovered from MLCEdit before invoking `SyntaxCheck`.

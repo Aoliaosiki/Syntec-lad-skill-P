@@ -13,9 +13,10 @@ internal static class LadSyntaxCheck
     [DllImport("kernel32", SetLastError = true)]
     private static extern bool FreeLibrary(IntPtr module);
 
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int SyntaxCheckDelegate(IntPtr data);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int IntGetter();
 
     private static int Main(string[] args)
@@ -124,6 +125,6 @@ internal static class LadSyntaxCheck
         return (T)(object)Marshal.GetDelegateForFunctionPointer(address, typeof(T));
     }
 
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void SetIntDelegate(int value);
 }

@@ -10,6 +10,7 @@ python -m syntec_lad inspect examples\demo.lad
 python -m syntec_lad validate examples\demo.lad
 ```
 
+
 `mvp.plan.json` / `mvp.lad` add parallel branches, closed contacts, a timer,
 counter, register comparison, data transfer, and a subprogram call. Both files
 use placeholder device numbers and are intended for format/verification tests,

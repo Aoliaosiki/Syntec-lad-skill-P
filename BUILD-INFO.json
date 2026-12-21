@@ -1,13 +1,15 @@
 {
-  "builtAt": "2026-12-15T10:48:23.1312775+08:00",
-  "package": "syntec-lad",
-  "edition": "public",
-  "version": "0.3.12",
-  "axisGeneration": false,
-  "fileCount": 164,
-  "denylist": "pass",
-  "pageIdScan": "pass",
-  "absolutePathScan": "pass",
-  "references": "pass",
-  "tests": "pass"
+    "builtAt":  "2026-12-21T12:06:14.8295977+08:00",
+    "package":  "syntec-lad",
+    "edition":  "public",
+    "version":  "0.3.15",
+    "axisGeneration":  false,
+    "machineSimulation":  false,
+    "ladSimulation":  false,
+    "fileCount":  113,
+    "denylist":  "pass",
+    "pageIdScan":  "pass",
+    "absolutePathScan":  "pass",
+    "references":  "pass",
+    "tests":  "pass"
 }

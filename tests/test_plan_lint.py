@@ -5,6 +5,7 @@ import unittest
 
 from syntec_lad.edition import AXIS_GENERATION
 from syntec_lad.plan_lint import (
+    BUILD_BLOCKING_RULES,
     lint_change,
     lint_plan,
     normalize_plan,
@@ -43,6 +44,15 @@ def _plan(networks: list[dict]) -> dict:
 
 def _out(operand: str) -> dict:
     return {"op": "OUT", "operand": operand}
+
+
+def _timer(timer: str = "TM010", preset: str = "R0100") -> dict:
+    return {
+        "op": "TIM",
+        "timer": timer,
+        "unit": "100ms",
+        "preset": preset,
+    }
 
 
 def _rules(result: dict) -> list[str]:
@@ -137,6 +147,87 @@ class PlanLintTests(unittest.TestCase):
         )
         self.assertNotIn("condition_not_factored", _rules(lint_plan(plan)))
 
+    def test_self_hold_gated_by_s029_is_blocked_as_fake_latch(self) -> None:
+        conditions = [
+            {
+                "all": [
+                    {"contact": "S029"},
+                    {
+                        "any": [
+                            {"contact": "A500"},
+                            {"contact": "I110"},
+                        ]
+                    },
+                ]
+            },
+            {
+                "any": [
+                    {
+                        "all": [
+                            {"contact": "A500"},
+                            {"contact": "S029"},
+                        ]
+                    },
+                    {
+                        "all": [
+                            {"contact": "S029"},
+                            {"contact": "I110"},
+                        ]
+                    },
+                ]
+            },
+        ]
+        for condition in conditions:
+            with self.subTest(condition=condition):
+                plan = _plan(
+                    [
+                        {
+                            "comment": "平移定位",
+                            "condition": condition,
+                            "actions": [_out("A500")],
+                        }
+                    ]
+                )
+                result = lint_plan(plan)
+                rules = _rules(result)
+                self.assertIn("self_hold_gated_by_mcode", rules)
+                self.assertNotIn("condition_not_factored", rules)
+        self.assertIn(
+            "self_hold_gated_by_mcode",
+            BUILD_BLOCKING_RULES,
+        )
+
+    def test_self_hold_start_branch_can_use_s029(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "comment": "过程保持",
+                    "condition": {
+                        "all": [
+                            {
+                                "any": [
+                                    {"contact": "A500"},
+                                    {
+                                        "all": [
+                                            {"contact": "S029"},
+                                            {"contact": "I110"},
+                                        ]
+                                    },
+                                ]
+                            },
+                            {
+                                "contact": "C036",
+                                "normally": "closed",
+                            },
+                        ]
+                    },
+                    "actions": [_out("A500")],
+                }
+            ]
+        )
+        rules = _rules(lint_plan(plan))
+        self.assertNotIn("self_hold_gated_by_mcode", rules)
+
     def test_redundant_mirror_network_is_reported(self) -> None:
         plan = _plan(
             [
@@ -151,6 +242,154 @@ class PlanLintTests(unittest.TestCase):
             ]
         )
         self.assertIn("redundant_mirror_network", _rules(lint_plan(plan)))
+
+    def test_later_timer_mirror_is_reported_as_parallel_action(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "comment": "工位到位",
+                    "condition": {
+                        "all": [
+                            {"contact": "I020"},
+                            {"contact": "I021"},
+                        ]
+                    },
+                    "actions": [_out("A020")],
+                },
+                {
+                    "comment": "离开原点",
+                    "condition": {"contact": "A020"},
+                    "actions": [_out("A021")],
+                },
+                {
+                    "comment": "到位超时",
+                    "condition": {"contact": "A020"},
+                    "actions": [_timer()],
+                },
+            ]
+        )
+        result = lint_plan(plan)
+        rules = _rules(result)
+        self.assertIn("parallel_timer_mergeable", rules)
+        issue = next(
+            item
+            for item in result["issues"]
+            if item["rule"] == "parallel_timer_mergeable"
+        )
+        self.assertEqual(issue["networks"], ["N0001", "N0003"])
+
+    def test_parallel_state_and_timer_actions_are_canonical(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "comment": "到位及超时",
+                    "condition": {
+                        "all": [
+                            {"contact": "I020"},
+                            {"contact": "I021"},
+                        ]
+                    },
+                    "actions": [_out("A020"), _timer()],
+                }
+            ]
+        )
+        rules = _rules(lint_plan(plan))
+        self.assertNotIn("parallel_timer_mergeable", rules)
+        self.assertNotIn("redundant_mirror_network", rules)
+
+    def test_adjacent_timer_mirror_uses_existing_mirror_rule(self) -> None:
+        plan = _plan(
+            [
+                {
+                    "condition": {"contact": "I000"},
+                    "actions": [_out("A020")],
+                },
+                {
+                    "condition": {"contact": "A020"},
+                    "actions": [_timer()],
+                },
+            ]
+        )
+        rules = _rules(lint_plan(plan))
+        self.assertIn("redundant_mirror_network", rules)
+        self.assertNotIn("parallel_timer_mergeable", rules)
+
+    def test_timer_mirror_respects_intervening_dependencies(self) -> None:
+        cases = {
+            "timer already observed": {
+                "condition": {"contact": "TM010"},
+                "actions": [_out("A999")],
+            },
+            "preset changed": {
+                "condition": {"always": True},
+                "actions": [
+                    {
+                        "op": "MOV",
+                        "src": "#00010",
+                        "dst": "R0100",
+                    }
+                ],
+            },
+        }
+        for label, intermediate in cases.items():
+            with self.subTest(label=label):
+                plan = _plan(
+                    [
+                        {
+                            "condition": {"contact": "I000"},
+                            "actions": [_out("A020")],
+                        },
+                        intermediate,
+                        {
+                            "condition": {"contact": "A020"},
+                            "actions": [_timer()],
+                        },
+                    ]
+                )
+                rules = _rules(lint_plan(plan))
+                self.assertNotIn("parallel_timer_mergeable", rules)
+
+    def test_parallel_timer_suggestion_requires_width_and_single_writer(self) -> None:
+        wide_condition = {
+            "all": [
+                {"contact": f"I{index:03d}"}
+                for index in range(9)
+            ]
+        }
+        cases = {
+            "width": [
+                {
+                    "condition": wide_condition,
+                    "actions": [_out("A020")],
+                },
+                {
+                    "condition": {"contact": "I010"},
+                    "actions": [_out("A999")],
+                },
+                {
+                    "condition": {"contact": "A020"},
+                    "actions": [_timer()],
+                },
+            ],
+            "multiple writers": [
+                {
+                    "condition": {"contact": "I000"},
+                    "actions": [_out("A020")],
+                },
+                {
+                    "condition": {"contact": "I001"},
+                    "actions": [{"op": "SET", "operand": "A020"}],
+                },
+                {
+                    "condition": {"contact": "A020"},
+                    "actions": [_timer()],
+                },
+            ],
+        }
+        for label, networks in cases.items():
+            with self.subTest(label=label):
+                rules = _rules(lint_plan(_plan(networks)))
+                self.assertNotIn("parallel_timer_mergeable", rules)
 
     def test_change_reuses_readability_checks(self) -> None:
         change = {

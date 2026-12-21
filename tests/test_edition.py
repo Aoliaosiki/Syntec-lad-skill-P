@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import unittest
 
+import syntec_lad
 from syntec_lad.compiler import compile_plan
-from syntec_lad.edition import AXIS_GENERATION
+from syntec_lad.edition import AXIS_GENERATION, LAD_SIMULATION, MACHINE_SIMULATION
 from syntec_lad.errors import LadValidationError
 from syntec_lad.plan_lint import lint_plan
 
@@ -28,6 +29,14 @@ def axis_plan() -> dict:
 
 
 class EditionGateTests(unittest.TestCase):
+    def test_public_edition_disables_simulation(self) -> None:
+        if LAD_SIMULATION:
+            self.skipTest("simulation is enabled in this build")
+        self.assertFalse(MACHINE_SIMULATION)
+        self.assertNotIn("simulate_native", syntec_lad.__all__)
+        self.assertNotIn("simulate_and_open", syntec_lad.__all__)
+        self.assertNotIn("simulate_machine", syntec_lad.__all__)
+
     def test_public_edition_rejects_axis_generation(self) -> None:
         if AXIS_GENERATION:
             self.skipTest("axis generation is enabled in this build")

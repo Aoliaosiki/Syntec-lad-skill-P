@@ -12,6 +12,7 @@ from typing import Any
 from . import __version__
 from .address_db import lookup_address
 from .compiler import compile_plan
+from .edition import LAD_SIMULATION, MACHINE_SIMULATION
 from .errors import LadError, LadValidationError, NativeValidationError
 from .inspection import inspect_document, inspect_lad, render_inspection
 from .model import LadDocument
@@ -732,6 +733,69 @@ def _cmd_open(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_simulate(args: argparse.Namespace) -> int:
+    if args.backend == "machine":
+        from .machine_simulation import simulate_machine
+
+        result = simulate_machine(
+            args.lad,
+            args.scenario,
+            simulator_root=args.simulator_root,
+            takeover=args.takeover,
+            checker_path=args.checker,
+            runner_path=args.machine_runner,
+            timeout_ms=args.timeout_ms,
+            no_syntax_check=args.no_syntax_check,
+        )
+    else:
+        from .simulation import simulate_native
+
+        result = simulate_native(
+            args.lad,
+            args.scenario,
+            dll_path=args.dll,
+            runner_path=args.runner,
+            checker_path=args.checker,
+            timeout_ms=args.timeout_ms,
+            no_syntax_check=args.no_syntax_check,
+        )
+    if args.open and result["passed"]:
+        process = open_in_editor(
+            args.lad,
+            editor_path=args.editor,
+        )
+        result["opened_editor_pid"] = process.pid
+
+    if args.json:
+        _write_json(None, result)
+    else:
+        print(f"file      : {result['file']}")
+        print(f"backend   : {result.get('backend', 'lad')}")
+        print(f"simulation: {'PASS' if result['passed'] else 'FAIL'}")
+        print(
+            f"steps     : "
+            f"{sum(1 for step in result['steps'] if step.get('passed'))}/"
+            f"{len(result['steps'])}"
+        )
+        print(f"duration  : {result['duration_ms']} ms")
+        if result.get("opened_editor_pid"):
+            print(f"editor PID: {result['opened_editor_pid']}")
+        if result.get("error"):
+            print(f"error     : {result['error']['message']}")
+        simulator = result.get("simulator")
+        if isinstance(simulator, dict):
+            print(f"profile   : {simulator.get('root')}")
+            print(
+                "cnc.lad restored: "
+                + (
+                    "PASS"
+                    if simulator.get("ladder_restore_verified")
+                    else "FAIL"
+                )
+            )
+    return 0 if result["passed"] else 1
+
+
 def _add_native_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--dll",
@@ -1027,6 +1091,96 @@ def build_parser() -> argparse.ArgumentParser:
     opener.add_argument("--editor", help="path to MLCEdit.exe")
     opener.add_argument("--wait", action="store_true", help="wait for MLCEdit to exit")
     opener.set_defaults(func=_cmd_open)
+
+    if not LAD_SIMULATION:
+        return parser
+
+    simulator = sub.add_parser(
+        "simulate",
+        help=(
+            "run a scenario through LadDLL"
+            + (
+                " or an actual local OpenCNC simulator profile"
+                if MACHINE_SIMULATION
+                else ""
+            )
+        ),
+    )
+    simulator.add_argument("lad")
+    backend_help = (
+        "simulation backend: LadDLL logic engine (lad, default)"
+    )
+    if MACHINE_SIMULATION:
+        backend_help += " or full OpenCNC machine simulator (machine)"
+    simulator.add_argument(
+        "--backend",
+        choices=("lad", "machine") if MACHINE_SIMULATION else ("lad",),
+        default="lad",
+        help=backend_help,
+    )
+    simulator.add_argument(
+        "-s",
+        "--scenario",
+        help="syntec-lad-simulation/v1 JSON scenario",
+    )
+    simulator.add_argument(
+        "--timeout-ms",
+        type=float,
+        help="override the scenario's overall timeout",
+    )
+    simulator.add_argument(
+        "--json",
+        action="store_true",
+        help="print the complete simulation result as JSON",
+    )
+    simulator.add_argument(
+        "--no-syntax-check",
+        action="store_true",
+        help="skip the LadDLL syntax preflight for diagnostics only",
+    )
+    simulator.add_argument(
+        "--runner",
+        help="path to the x86 LadSimRunner.exe helper",
+    )
+    simulator.add_argument(
+        "--machine-runner",
+        help=(
+            "path to the x86 CncMachineRunner.exe helper"
+            if MACHINE_SIMULATION
+            else argparse.SUPPRESS
+        ),
+    )
+    simulator.add_argument(
+        "--simulator-root",
+        help=(
+            (
+                "OpenCNC simulator profile root, CncMon32.exe path, or "
+                "Windows shortcut; machine backend only"
+            )
+            if MACHINE_SIMULATION
+            else argparse.SUPPRESS
+        ),
+    )
+    simulator.add_argument(
+        "--takeover",
+        action="store_true",
+        help=(
+            (
+                "stop CncMon32/OCAPIServer processes belonging to the "
+                "target simulator profile before running the machine scenario"
+            )
+            if MACHINE_SIMULATION
+            else argparse.SUPPRESS
+        ),
+    )
+    simulator.add_argument(
+        "--open",
+        action="store_true",
+        help="open the unchanged .lad in MLCEdit after a passing simulation",
+    )
+    simulator.add_argument("--editor", help="path to MLCEdit.exe")
+    _add_native_options(simulator)
+    simulator.set_defaults(func=_cmd_simulate)
     return parser
 
 

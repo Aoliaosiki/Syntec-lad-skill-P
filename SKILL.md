@@ -23,7 +23,7 @@ interlock relationship.
 
 ## Edition
 
-This is the public edition (`0.3.12`). PLC-axis generation (`AX MOVE` /
+This is the public edition (`0.3.15`). PLC-axis generation (`AX MOVE` /
 `AX RUN` / `AX STOP`) is hard-prohibited here and axis records are rejected at
 plan time.
 
@@ -109,6 +109,7 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
 `crosscheck_lad`, `resource_report`, `comment_coverage`, `confluence_status`,
 `read_reference`, `list_references`, and `explain_capabilities`. See
 `PORTABLE.md`.
+
 
 ## Mandatory workflow
 
@@ -261,6 +262,13 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      once and stacks the actions on parallel rows behind a single vertical
      bus; it no longer repeats the condition per coil. Split networks only
      when the conditions really differ.
+   - A state/transition coil and its timeout timer use the same pattern when
+     they share the same upstream condition: put the timer in that network's
+     `actions`, for example `[OUT A020, TIM ...]`. The state coil and timer
+     are parallel outputs, not two separate logic rows. Do not add a later
+     `A020 -> TIM` mirror network just to time the state bit. Use
+     `condition.gate` only when the timer must be true before the right-hand
+     output is allowed to execute.
    - When the **same** action is driven by several trigger sources, keep it
      in one network and put the alternatives under `any`:
      `{"all": [{"contact": "A381"}, {"any": [{"contact": "A370"},
@@ -286,6 +294,9 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      contact (`LDT/LDTI/LDC/LDCI`).
      Putting two gate-capable actions in `actions` draws them as **parallel**
      outputs; `plan-lint` reports `series_gate_in_actions` for that shape.
+     This does not prohibit a parallel timeout timer in `actions`: that is the
+     canonical state + timeout pattern above. A signal that must block the
+     output until timing completes belongs in `condition.gate`.
    - Before building, run `plan-lint` on the JSON document. It compares
      conditions after DNF normalization, so `A∧(B∨C)` and `(A∧B)∨(A∧C)`, or
      the same contacts written in a different order, are reported as one
@@ -300,7 +311,10 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
      It also reports high-confidence readability problems without rewriting:
      `condition_not_factored` (public series conditions repeated inside OR
      terms), `redundant_mirror_network` (an immediately repeated ordinary
-     OUT used only to drive safe outputs), `shared_prefix_split_network`
+     OUT used only to drive safe outputs, including TIM/CNT),
+     `parallel_timer_mergeable` (a unique state coil followed later by a
+     same-state TIM/CNT mirror with no intervening dependency boundary),
+     `shared_prefix_split_network`
      (different actions sharing a contiguous conjunction), and
      `network_comment_not_concise` (a network title written as a field
      sentence). Review the logic before accepting a suggestion: edge pulses,
@@ -347,6 +361,7 @@ The MCP adapter exposes `inspect_lad`, `lookup_address`, `build_plan`,
    short comment, L2 when a program has no header comment. Neither blocks a
    build, because fabricated comments are worse than none. Follow
    `references/comment-policy.md` when filling the gaps.
+
 
 10. **Report the delivery evidence.** Include absolute input/output paths,
    source/output SHA256, record counts, native result, changed record ranges,
@@ -437,10 +452,20 @@ They are not this SDK's JSON schema. Translate the circuit structure into
   a single-machine `A052/A101/A188` branch for a new program. Preserve those
   only when minimally maintaining the legacy program that already uses them.
   See `references/mcode-patterns.md`.
+- A self-holding `OUT X` must keep the coil feedback in a hold branch that is
+  not gated by a transient start source. Never factor `S029`/`R1=` or a
+  one-shot button pulse outside `(X | start)` and turn it into
+  `S029 & (X | start)`: `S029` ends when the M-code handshake finishes, so the
+  coil drops and is not a persistent latch. Decode M codes directly into a
+  separate bit, then latch process state in another A bit using only real
+  stop/reset/permission conditions. The same distinction applies to every
+  start/hold circuit: persistent permissions may be common, one-shot start
+  sources may not.
 - The fixed M-code framework is a build gate, not optional style.
   `plan-lint` blocks `mcode_decode_without_s029`, `mcode_wait_without_c38`,
   `mcode_c38_forced_on`, `mcode_state_machine_missing`,
-  `mcode_c38_driven_by_decode`, and `mcode_fixed_framework_missing`.
+  `mcode_c38_driven_by_decode`, `mcode_fixed_framework_missing`, and
+  `self_hold_gated_by_mcode`.
   See `references/plc-principles.md` and `mcode-patterns.md`.
 - JOG/home commands are level-sensitive. `PLS C006/C008/C010` is an invalid
   one-key-home shortcut; it removes the command after one scan. Keep the
@@ -470,15 +495,13 @@ Use `references/panming/comment-encoding.md` and
 
 ## Validation
 
-Use four independent questions:
+Use three core independent questions:
 
 1. **Parser/format:** does the SDK read back the same records and bytes?
 2. **Topology:** does `inspect` show the intended series,
    parallel, coil, timer, counter, and flow structure?
 3. **Native syntax:** does the real 32-bit `LadDLL.SyntaxCheck` return
    `syntax_ret == 1` and `error_count == 0`?
-4. **Timing/simulation:** does a scan-level simulation or target-machine test
-   confirm startup, stop, reset, alarm, and interlock behavior?
 
 The upstream `validate` is advisory. This skill's final gate is the parser
 readback plus the native LadDLL result. Do not use `--no-native` for final
@@ -509,8 +532,6 @@ delivery unless the user explicitly asks for a parser-only diagnostic.
   `actions` are parallel outputs; a timer/counter series block belongs in
   `condition.gate`. `MOV`/arithmetic/logic are output instructions and stay
   at the rightmost column in `actions`.
-- Claiming "logic verified" after format validation without simulation or
-  target-machine checks.
 
 The full anti-pattern list is in
 `references/panming/upstream-SKILL.md` and
@@ -536,10 +557,12 @@ python $LadCli diff .\before.lad .\after.lad
 python $LadCli open .\file.lad
 ```
 
+
 `lookup` searches the bundled 602-address C/S/R index by exact address or
 keyword; when nothing matches it falls back to full-text search of
 `references/`, so工艺词（润滑、刀库、安全门）也能定位到章节。It does not replace
 `inspect` or a reviewed point table.
+
 
 ## Delivery discovery
 

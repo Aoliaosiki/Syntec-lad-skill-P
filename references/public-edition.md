@@ -17,4 +17,5 @@
 ## 版本标识
 
 - 版本号见 `VERSION` 文件。
-- `syntec_lad/edition.py`：`EDITION = "public"`、`AXIS_GENERATION = False`。
+- `syntec_lad/edition.py`：`EDITION = "public"`、`AXIS_GENERATION = False`、
+  `MACHINE_SIMULATION = False`、`LAD_SIMULATION = False`。

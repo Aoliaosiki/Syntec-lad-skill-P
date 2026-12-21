@@ -6,6 +6,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from syntec_lad.edition import LAD_SIMULATION
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SERVER = PROJECT_ROOT / "scripts" / "syntec_lad_mcp.py"
@@ -68,6 +70,10 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("inspect_lad", names)
         self.assertIn("lookup_address", names)
         self.assertIn("lint_plan", names)
+        if LAD_SIMULATION:
+            self.assertIn("simulate_lad", names)
+        else:
+            self.assertNotIn("simulate_lad", names)
         self.assertIn("read_reference", names)
 
     def test_lookup_and_reference_tools(self) -> None:

@@ -7,6 +7,7 @@ build/
 dist/
 native/bin/*
 !native/bin/LadSyntaxCheck.exe
+!native/bin/LadSimRunner.exe
 *.bak
 *.tmp
 
@@ -17,3 +18,4 @@ work/
 
 # 本地 Confluence 站点信息（公开仓库不收录真实站点/cloudId/page id）
 references/confluence-local.md
+OpenCNC/
