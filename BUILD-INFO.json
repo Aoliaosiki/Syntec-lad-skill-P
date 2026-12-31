@@ -1,0 +1,15 @@
+{
+  "builtAt": "2026-12-31T15:19:09.7518578+08:00",
+  "package": "syntec-lad",
+  "edition": "public",
+  "version": "1.0.0",
+  "axisGeneration": false,
+  "machineSimulation": false,
+  "ladSimulation": false,
+  "fileCount": 113,
+  "denylist": "pass",
+  "pageIdScan": "pass",
+  "absolutePathScan": "pass",
+  "references": "pass",
+  "tests": "pass"
+}
